@@ -94,13 +94,29 @@ def main():
     now_kst = datetime.now(kst)
     today_key = now_kst.strftime("%Y-%m-%d")
 
+    data_path = "data.json"
+    if os.path.exists(data_path):
+        with open(data_path, "r", encoding="utf-8") as f:
+            all_data = json.load(f)
+    else:
+        all_data = {}
+
+    # 오늘 날짜를 제외한 최근 2일치 기사 제목 추출 (중복 회피용)
+    past_dates = sorted([d for d in all_data.keys() if d < today_key])[-2:]
+    recent_titles = []
+    for d in past_dates:
+        day_obj = all_data[d]
+        for cat in ["politics", "economy", "society"]:
+            for item in day_obj.get(cat, []):
+                recent_titles.append(f"[{d}] {item.get('title', '')}")
+
     weather_raw = fetch_seoul_weather()
     news_raw = {
         "정치_외교": fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=25),
         "경제_증시금리": fetch_google_news_rss("코스피 환율 기준금리 한은 연준", limit=20),
         "경제_대출규제": fetch_google_news_rss("주택담보대출 주담대 전세대출 금리 DSR LTV 가계부채", limit=20),
         "경제_생활세금": fetch_google_news_rss("소비자물가 공공요금 유류세 예금금리 연말정산 세액공제", limit=20),
-        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 경찰 검찰 화재 추돌 구속 판결", limit=25),
+        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 화재 추돌 폭발 붕괴 산재 경찰 체포", limit=25),
     }
 
     client = genai.Client(api_key=api_key)
@@ -116,79 +132,5 @@ def main():
    - politics: 정치 & 외교 핵심 이슈 2건
    - economy: 경제 핵심 이슈 3건
    - society: 사회 & 사건사고 핵심 이슈 2건
-2. 경제(economy) 3건 고정 구성 규칙 (매우 중요):
-   - 개별 기업(삼성전자, 현대차 등)의 실적·신제품·경영 소식은 절대 제외할 것.
-   - 반드시 아래 순서대로 1건씩 총 3건을 작성할 것:
-     * 1번 기사 [증시·환율·금리]: 코스피·코스닥 등락, 원·달러 환율 변동, 한·미 기준금리 등 금융시장 흐름
-     * 2번 기사 [대출 금리·부동산 금융 규제]: 단순 아파트 매매·전세 시세 중계 대신 시중은행 주담대·전세대출 금리 변동, 스트레스 DSR·LTV 규제, 정책대출(디딤돌·버팀목 등) 한도·금리 변화 위주
-     * 3번 기사 [생활물가·금융·세금]: 장바구니 물가·공공요금·유류세, 예·적금 금리, 연말정산·세제 개편, 정부 민생 지원금 등 가계 실생활 직결 이슈
-3. 정치 & 사회 카테고리 분리 및 사건·사고 선별 규칙 (매우 중요):
-   - politics(정치 & 외교)와 society(사회 & 사건사고)의 주제가 절대 겹치지 않게 할 것.
-   - [사회 & 사건사고(society) 전용 규칙] 부처별 일반 행정 홍보나 정책 확대 발표(예: 늘봄학교 확대, 단순 안전 점검 예고, 캠페인 안내 등)는 절대 넣지 말 것. 반드시 지난 24시간 내 실제 발생한 대형 사건·범죄·화재·교통·산업재해·재난 피해 또는 주요 수사·구속·법원 판결 기사만 선별할 것.
-   - society 칸에 대통령 행보, 정당·국회의원 공방, 정치인 의혹 같은 정치 기사는 절대 넣지 말 것.
-   - 연예인·유명인 개인 스토킹, 단순 개인 간 형사재판 구형 등 파급력이 낮은 지엽적 단신은 제외할 것.
-4. 날씨(weather) 작성 규칙:
-   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것 (예: 서울  맑음 (오전 맑음 / 오후 구름 많음)).
-   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식만 사용할 것 (예: 최저 2° / 최고 12° (체감 1°~11°)).
-   - 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
-5. 뉴스(politics/economy/society) 문체 규칙 (매우 중요 — 압축 명사구 단문):
-   - 각 뉴스 항목의 text는 3~4개의 짧은 단문으로 작성할 것.
-   - [사전 배경·맥락 필수] 독자가 제목만 보고는 알 수 없는 '사건의 발단, 범행·갈등 경위, 정책 추진 배경'을 첫 문장~둘째 문장에서 구체적 육하원칙(일시, 장소, 대상, 원인, 수치)으로 짚어줄 것.
-   - [제목 반복 금지] 제목(title)에 쓴 주어와 서술 내용을 본문 첫 문장에서 그대로 다시 반복하지 말 것.
-   - [문장 전체 명사구화] 문장 끝('~함', '~임', '~됨', '~짐', '~림', '~다', '~요' 금지)뿐만 아니라, 문장 중간에서도 '~하면서', '~불거지며', '~높였고', '~인해', '~위해' 같은 동사·형용사 연결어미를 배제하고 명사·조사 중심의 압축된 명사구 단문으로 쓸 것.
-     * 나쁜 예: "미국 연방준비제도가 기준금리를 추가 인상하면서 한국은행의 통화 정책 부담과 한미 금리차 확대 우려가 커짐. 전날 코스피 지수는 외국인 및 기관의 매도세로 인해 5260선으로 하락 마감함."
-     * 좋은 예: "미 연준의 기준금리 추가 인상 단행. 한은 통화정책 부담 및 한미 금리차 확대 우려 심화. 외국인·기관 동반 매도세에 코스피 5260선 하락 마감. 환율 변동성 확대로 국내 금융시장 긴장감 고조."
-   - [상투어 금지] "귀추가 주목됨", "흐름이 주목됨", "신중한 접근이 요구됨", "사회적 파장을 고려한 결정임", "대립이 지속될 전망임" 같은 빈껍데기 문장은 절대 쓰지 말 것.
-   - URL 링크, 출처 표기, 줄바꿈(\\n) 문단 구분은 넣지 말 것.
-
-[서울 기상청/Open-Meteo 데이터]
-{weather_raw}
-
-[최근 24시간 언론사별 헤드라인 데이터]
-{json.dumps(news_raw, ensure_ascii=False)}
-"""
-
-    models_to_try = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
-    response = None
-    last_err = None
-
-    for model_name in models_to_try:
-        try:
-            print(f"모델 시도 중: {model_name}")
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=DailyNewsData,
-                    temperature=0.2,
-                ),
-            )
-            break
-        except Exception as e:
-            print(f"[{model_name}] 실패: {e}")
-            last_err = e
-
-    if response is None:
-        raise RuntimeError(f"모든 모델 호출 실패. 마지막 오류: {last_err}")
-
-    parsed = json.loads(response.text)
-
-    data_path = "data.json"
-    if os.path.exists(data_path):
-        with open(data_path, "r", encoding="utf-8") as f:
-            all_data = json.load(f)
-    else:
-        all_data = {}
-
-    all_data[today_key] = parsed
-    sorted_data = dict(sorted(all_data.items()))
-
-    with open(data_path, "w", encoding="utf-8") as f:
-        json.dump(sorted_data, f, ensure_ascii=False, indent=2)
-
-    print(f"[{today_key}] data.json 업데이트 완료")
-
-
-if __name__ == "__main__":
-    main()
+2. 최근 이틀 중복 주제 금지 (매우 중요):
+   - 아래 [최근 이틀간 이미 다룬 기사 목록]과 동일한 사안·주
