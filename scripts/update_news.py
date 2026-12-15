@@ -34,13 +34,16 @@ class NewsItem(BaseModel):
 
 class DailyNewsData(BaseModel):
     weather: WeatherItem
+    market_summary: str = Field(
+        description="원/달러 환율, 코스피, 코스닥, 나스닥 지수를 한 줄로 요약한 문자열 (예: 원/달러 1,435.5원 (+3.2원) · 코스피 2,485.12 (+0.45%) · 코스닥 692.30 (-0.21%) · 나스닥 +0.85%)"
+    )
     politics: list[NewsItem] = Field(description="정치 & 외교 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
     economy: list[NewsItem] = Field(
-        description="경제 핵심 뉴스 정확히 3건 (1: 증시·환율·금리, 2: 부동산·청약·가계금융, 3: 생활물가·세금·민생정책)",
+        description="경제 핵심 뉴스 정확히 3건 (1: 증시·환율·금리, 2: 대출 금리·부동산 금융 규제, 3: 생활물가·금융·세금)",
         min_length=3,
         max_length=3,
     )
-    society: list[NewsItem] = Field(description="사회 & 사건사고 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
+    society: list[NewsItem] = Field(description="사회 & 사건사고 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
 
 
 def fetch_seoul_weather() -> str:
@@ -65,6 +68,38 @@ def fetch_seoul_weather() -> str:
         return json.dumps(summary, ensure_ascii=False)
     except Exception as e:
         return f"날씨 API 조회 실패: {e}"
+
+
+def fetch_market_indices() -> str:
+    symbols = {
+        "원/달러": "KRW%3DX",
+        "코스피": "%5EKS11",
+        "코스닥": "%5EKQ11",
+        "나스닥": "%5EIXIC",
+    }
+    headers = {"User-Agent": "Mozilla/5.0"}
+    results = {}
+    for name, sym in symbols.items():
+        try:
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1d&range=5d"
+            res = requests.get(url, headers=headers, timeout=10)
+            res.raise_for_status()
+            result = res.json()["chart"]["result"][0]
+            meta = result["meta"]
+            closes = [c for c in result["indicators"]["quote"][0]["close"] if c is not None]
+            cur = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
+            prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
+            if cur and prev:
+                diff = cur - prev
+                pct = (diff / prev) * 100
+                results[name] = {
+                    "price": round(cur, 2),
+                    "diff": round(diff, 2),
+                    "pct": round(pct, 2),
+                }
+        except Exception as e:
+            results[name] = f"조회 실패: {e}"
+    return json.dumps(results, ensure_ascii=False)
 
 
 def fetch_google_news_rss(query: str, limit: int = 25) -> list[dict]:
@@ -101,7 +136,6 @@ def main():
     else:
         all_data = {}
 
-    # 오늘 날짜를 제외한 최근 2일치 기사 제목 추출 (중복 회피용)
     past_dates = sorted([d for d in all_data.keys() if d < today_key])[-2:]
     recent_titles = []
     for d in past_dates:
@@ -111,12 +145,13 @@ def main():
                 recent_titles.append(f"[{d}] {item.get('title', '')}")
 
     weather_raw = fetch_seoul_weather()
+    market_raw = fetch_market_indices()
     news_raw = {
         "정치_외교": fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=25),
-        "경제_증시금리": fetch_google_news_rss("코스피 코스닥 환율 기준금리 한은 연준", limit=20),
-        "경제_부동산금융": fetch_google_news_rss("청약 분양 전세 월세 디딤돌 버팀목 주담대 가계대출", limit=20),
-        "경제_생활세금": fetch_google_news_rss("소비자물가 공공요금 유류세 세제 지원금 예금금리", limit=20),
-        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 화재 추돌 폭발 붕괴 산재 경찰 체포", limit=30),
+        "경제_증시금리": fetch_google_news_rss("코스피 원달러 환율 기준금리 한은 연준", limit=20),
+        "경제_대출규제": fetch_google_news_rss("주택담보대출 주담대 전세대출 금리 DSR LTV 가계부채", limit=20),
+        "경제_생활세금": fetch_google_news_rss("소비자물가 공공요금 유류세 예금금리 연말정산 세액공제", limit=20),
+        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 화재 추돌 폭발 붕괴 산재 경찰 체포", limit=25),
     }
 
     client = genai.Client(api_key=api_key)
@@ -124,27 +159,27 @@ def main():
     prompt = f"""
 기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST)
 
-아래 제공된 서울 기상 데이터와 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
+아래 제공된 서울 기상 데이터, 주요 시장 지표, 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
 
 [엄격한 작성 규칙]
 1. 구성:
    - weather: 서울 오늘 날씨 요약 (line1, line2)
+   - market_summary: 제공된 [주요 시장 지수·환율 데이터]를 바탕으로 '원/달러 1,435.5원 (+3.2원) · 코스피 2,485.12 (+0.45%) · 코스닥 692.30 (-0.21%) · 나스닥 +0.85%' 형식의 한 줄 요약 작성 (천단위 콤마 포함, 플러스/마이너스 부호 표기)
    - politics: 정치 & 외교 핵심 이슈 2건
    - economy: 경제 핵심 이슈 3건
-   - society: 사회 & 사건사고 핵심 이슈 3건
+   - society: 사회 & 사건사고 핵심 이슈 2건
 2. 최근 이틀 중복 주제 금지 (매우 중요):
    - 아래 [최근 이틀간 이미 다룬 기사 목록]과 동일한 사안·주제는 오늘 다시 뽑지 말 것.
-   - 반드시 어제·그제 다루지 않은 새로운 후속 이슈나 다른 핵심 뉴스를 우선 선별할 것. (단, 완전히 새로운 결정적 국면 변화가 일어난 경우에만 예외 허용)
-3. 경제(economy) 3건 고정 구성 규칙 (매우 중요 — 중복 및 일반론 반복 금지):
+   - 반드시 어제·그제 다루지 않은 새로운 후속 이슈나 다른 핵심 뉴스를 우선 선별할 것.
+3. 경제(economy) 3건 고정 구성 규칙 (매우 중요):
    - 개별 기업(삼성전자, 현대차 등)의 실적·신제품·경영 소식은 절대 제외할 것.
-   - 어제 이미 다룬 "DSR 규제 강화", "연말정산 시즌 점검", "물가 변동성 확대" 같은 포괄적 일반론을 제목만 바꿔 다시 쓰지 말 것.
-   - 반드시 아래 3가지 주제로 1건씩, 구체적 수치·일정·기관 발표가 담긴 신규 기사만 선별할 것:
-     * 1번 기사 [증시·환율·금리]: 직전 거래일 코스피·코스닥 마감 지수, 원·달러 환율 종가, 외국인·기관 수급 또는 미 증시·연준 발언 등 구체적 수치가 포함된 시장 흐름
-     * 2번 기사 [부동산·청약·가계금융]: 어제와 겹치는 주담대·DSR 일반론 대신, 신규 분양·청약 일정, 정책대출(디딤돌·버팀목·보금자리론) 조건 변화, 전월세 시장 동향, 가계부채 통계 등 새로운 사안
-     * 3번 기사 [생활물가·세금·민생정책]: 어제와 겹치는 연말정산 일반론 대신, 품목별 물가·공공요금·유류세·환율발 수입물가, 신규 세제·지원금 신청 개시 등 구체적 생활경제 뉴스
-4. 정치 & 사회 카테고리 분리 및 사건·사고 3건 선별 규칙 (매우 중요):
+   - 반드시 아래 순서대로 1건씩 총 3건을 작성할 것:
+     * 1번 기사 [증시·환율·금리]: 코스피·코스닥 등락, 원·달러 환율 변동, 한·미 기준금리 등 금융시장 흐름 (반드시 위 시장 데이터의 정확한 원·달러 환율 및 지수 수치를 본문에 명시할 것)
+     * 2번 기사 [대출 금리·부동산 금융 규제]: 단순 아파트 매매·전세 시세 중계 대신 시중은행 주담대·전세대출 금리 변동, 스트레스 DSR·LTV 규제, 정책대출(디딤돌·버팀목 등) 한도·금리 변화 위주
+     * 3번 기사 [생활물가·금융·세금]: 장바구니 물가·공공요금·유류세, 예·적금 금리, 연말정산·세제 개편, 정부 민생 지원금 등 가계 실생활 직결 이슈
+4. 정치 & 사회 카테고리 분리 및 사건·사고 선별 규칙 (매우 중요):
    - politics(정치 & 외교)와 society(사회 & 사건사고)의 주제가 절대 겹치지 않게 할 것.
-   - [사회 & 사건사고(society) 3건 전용 규칙] 반드시 지난 24시간 내 실제 발생한 서로 다른 물리적 사건·사고·범죄·재난(화재, 교통사고, 추락·붕괴, 산업재해, 강력범죄·사기·마약 검거 및 구속 등) 3건을 선별할 것.
+   - [사회 & 사건사고(society) 전용 규칙] 반드시 지난 24시간 내 실제 발생한 물리적 사건·사고·범죄·재난(화재, 교통사고, 추락·붕괴, 산업재해, 강력범죄·사기·마약 검거 및 구속 등)만 선별할 것.
    - [사회면 절대 제외 대상] 정치·탄핵·시국선언·집회·찬반 논쟁, 정부 부처·공공기관의 행정 오류·표기 논란·정책 발표, 연예인 개인 사건은 사회 & 사건사고에 절대 넣지 말 것.
 5. 날씨(weather) 작성 규칙:
    - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것 (예: 서울  맑음 (오전 맑음 / 오후 구름 많음)).
@@ -163,6 +198,9 @@ def main():
 
 [서울 기상청/Open-Meteo 데이터]
 {weather_raw}
+
+[주요 시장 지수·환율 데이터]
+{market_raw}
 
 [최근 24시간 언론사별 헤드라인 데이터]
 {json.dumps(news_raw, ensure_ascii=False)}
