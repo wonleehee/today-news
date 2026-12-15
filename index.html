@@ -29,6 +29,8 @@
       --text-disabled: #d4d4d8;
       --accent-dark: #27272a;
       --accent-mid: #52525b;
+      --up-color: #c2410c;
+      --down-color: #1d4ed8;
     }
 
     * {
@@ -296,6 +298,73 @@
       word-break: keep-all;
     }
 
+    .market-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .market-cell {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .market-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .market-label {
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    .market-change {
+      font-size: 0.73rem;
+      font-weight: 700;
+    }
+
+    .market-change.up {
+      color: var(--up-color);
+    }
+
+    .market-change.down {
+      color: var(--down-color);
+    }
+
+    .market-change.flat {
+      color: var(--text-muted);
+    }
+
+    .market-value {
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .market-strip {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin-bottom: 12px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      line-height: 1.45;
+      word-break: keep-all;
+    }
+
     .category-section {
       margin-bottom: 22px;
     }
@@ -396,7 +465,7 @@
 
     <main class="content-card" aria-live="polite">
       <div class="date-bar">
-        <h2 class="selected-date-label" id="selectedDateTitle">2026년 12월 10일 (목)</h2>
+        <h2 class="selected-date-label" id="selectedDateTitle">2026년 12월 15일 (화)</h2>
       </div>
       <div id="contentContainer"></div>
     </main>
@@ -564,12 +633,31 @@
       SECTIONS.forEach(([key, name]) => {
         if (!day[key]?.length) return;
         const sec = el("section", "category-section"), ul = el("ul", "news-list");
+        sec.append(el("h3", "category-title", name));
+
+        if (key === "economy") {
+          if (Array.isArray(day.market) && day.market.length) {
+            const grid = el("div", "market-grid");
+            day.market.forEach((m) => {
+              const cell = el("div", "market-cell");
+              const top = el("div", "market-top");
+              const dir = m.direction === "up" ? "up" : m.direction === "down" ? "down" : "flat";
+              top.append(el("span", "market-label", m.label), el("span", `market-change ${dir}`, m.change));
+              cell.append(top, el("div", "market-value", m.value));
+              grid.append(cell);
+            });
+            sec.append(grid);
+          } else if (day.market_summary) {
+            sec.append(el("div", "market-strip", `📊 ${day.market_summary}`));
+          }
+        }
+
         day[key].forEach((n) => {
           const li = el("li", "news-item");
           li.append(el("div", "news-headline", n.title), el("div", "news-desc", n.text));
           ul.append(li);
         });
-        sec.append(el("h3", "category-title", name), ul);
+        sec.append(ul);
         box.append(sec);
       });
     }
