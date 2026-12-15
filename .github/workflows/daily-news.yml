@@ -2,7 +2,7 @@ name: Daily News Auto Update
 
 on:
   schedule:
-    - cron: '53 22 * * *'
+    - cron: '25 0 * * *'
   workflow_dispatch:
 
 permissions:
