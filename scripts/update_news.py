@@ -18,6 +18,13 @@ class WeatherItem(BaseModel):
     )
 
 
+class MarketQuote(BaseModel):
+    label: str = Field(description="지표명 (원/달러, 코스피, 코스닥, 나스닥)")
+    value: str = Field(description="현재 수치 (예: 1,326.58원, 5,073.97, 734.26, 23,308.75)")
+    change: str = Field(description="등락폭 및 등락률 (예: +3.26원 (+0.25%), +0.19%, +3.73%, -1.18%)")
+    direction: str = Field(description="상승이면 up, 하락이면 down, 보합이면 flat")
+
+
 class NewsItem(BaseModel):
     title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구)")
     text: str = Field(
@@ -34,16 +41,18 @@ class NewsItem(BaseModel):
 
 class DailyNewsData(BaseModel):
     weather: WeatherItem
-    market_summary: str = Field(
-        description="원/달러 환율, 코스피, 코스닥, 나스닥 지수를 한 줄로 요약한 문자열 (예: 원/달러 1,435.5원 (+3.2원) · 코스피 2,485.12 (+0.45%) · 코스닥 692.30 (-0.21%) · 나스닥 +0.85%)"
+    market: list[MarketQuote] = Field(
+        description="원/달러, 코스피, 코스닥, 나스닥 4개 시장 지표 카드",
+        min_length=4,
+        max_length=4,
     )
     politics: list[NewsItem] = Field(description="정치 & 외교 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
     economy: list[NewsItem] = Field(
-        description="경제 핵심 뉴스 정확히 3건 (1: 증시·환율·금리, 2: 대출 금리·부동산 금융 규제, 3: 생활물가·금융·세금)",
+        description="경제 핵심 뉴스 정확히 3건 (1: 증시·환율·금리 배경, 2: 대출 금리·부동산 금융 규제, 3: 생활물가·금융·세금)",
         min_length=3,
         max_length=3,
     )
-    society: list[NewsItem] = Field(description="사회 & 사건사고 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
+    society: list[NewsItem] = Field(description="사회 & 사건사고 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
 
 
 def fetch_seoul_weather() -> str:
@@ -151,7 +160,7 @@ def main():
         "경제_증시금리": fetch_google_news_rss("코스피 원달러 환율 기준금리 한은 연준", limit=20),
         "경제_대출규제": fetch_google_news_rss("주택담보대출 주담대 전세대출 금리 DSR LTV 가계부채", limit=20),
         "경제_생활세금": fetch_google_news_rss("소비자물가 공공요금 유류세 예금금리 연말정산 세액공제", limit=20),
-        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 화재 추돌 폭발 붕괴 산재 경찰 체포", limit=25),
+        "사회_사건사고": fetch_google_news_rss("한국 사건 사고 화재 추돌 폭발 붕괴 산재 경찰 체포", limit=30),
     }
 
     client = genai.Client(api_key=api_key)
@@ -164,22 +173,24 @@ def main():
 [엄격한 작성 규칙]
 1. 구성:
    - weather: 서울 오늘 날씨 요약 (line1, line2)
-   - market_summary: 제공된 [주요 시장 지수·환율 데이터]를 바탕으로 '원/달러 1,435.5원 (+3.2원) · 코스피 2,485.12 (+0.45%) · 코스닥 692.30 (-0.21%) · 나스닥 +0.85%' 형식의 한 줄 요약 작성 (천단위 콤마 포함, 플러스/마이너스 부호 표기)
+   - market: 제공된 [주요 시장 지수·환율 데이터]를 바탕으로 반드시 [원/달러, 코스피, 코스닥, 나스닥] 순서의 4개 지표 카드 작성
+     * 원/달러 value는 '1,326.58원', change는 '+3.26원 (+0.25%)' 형식
+     * 코스피·코스닥·나스닥 value는 천단위 콤마 포함 소수점 둘째자리(예: '5,073.97'), change는 '+0.19%' 또는 '-1.18%' 형식
    - politics: 정치 & 외교 핵심 이슈 2건
    - economy: 경제 핵심 이슈 3건
-   - society: 사회 & 사건사고 핵심 이슈 2건
+   - society: 사회 & 사건사고 핵심 이슈 3건
 2. 최근 이틀 중복 주제 금지 (매우 중요):
    - 아래 [최근 이틀간 이미 다룬 기사 목록]과 동일한 사안·주제는 오늘 다시 뽑지 말 것.
    - 반드시 어제·그제 다루지 않은 새로운 후속 이슈나 다른 핵심 뉴스를 우선 선별할 것.
 3. 경제(economy) 3건 고정 구성 규칙 (매우 중요):
    - 개별 기업(삼성전자, 현대차 등)의 실적·신제품·경영 소식은 절대 제외할 것.
    - 반드시 아래 순서대로 1건씩 총 3건을 작성할 것:
-     * 1번 기사 [증시·환율·금리]: 코스피·코스닥 등락, 원·달러 환율 변동, 한·미 기준금리 등 금융시장 흐름 (반드시 위 시장 데이터의 정확한 원·달러 환율 및 지수 수치를 본문에 명시할 것)
+     * 1번 기사 [증시·환율·금리 동향]: 상단 시세 카드에 숫자가 이미 표시되므로, 본문에는 4개 지수 숫자를 줄줄이 나열하지 말고 환율·증시가 움직인 배경(외국인·기관 수급, 미 연준 금리, 한은 통화정책 등) 위주로 깔끔하게 정리할 것
      * 2번 기사 [대출 금리·부동산 금융 규제]: 단순 아파트 매매·전세 시세 중계 대신 시중은행 주담대·전세대출 금리 변동, 스트레스 DSR·LTV 규제, 정책대출(디딤돌·버팀목 등) 한도·금리 변화 위주
      * 3번 기사 [생활물가·금융·세금]: 장바구니 물가·공공요금·유류세, 예·적금 금리, 연말정산·세제 개편, 정부 민생 지원금 등 가계 실생활 직결 이슈
 4. 정치 & 사회 카테고리 분리 및 사건·사고 선별 규칙 (매우 중요):
    - politics(정치 & 외교)와 society(사회 & 사건사고)의 주제가 절대 겹치지 않게 할 것.
-   - [사회 & 사건사고(society) 전용 규칙] 반드시 지난 24시간 내 실제 발생한 물리적 사건·사고·범죄·재난(화재, 교통사고, 추락·붕괴, 산업재해, 강력범죄·사기·마약 검거 및 구속 등)만 선별할 것.
+   - [사회 & 사건사고(society) 전용 규칙] 반드시 지난 24시간 내 실제 발생한 물리적 사건·사고·범죄·재난(화재, 교통사고, 추락·붕괴, 산업재해, 강력범죄·사기·마약 검거 및 구속 등)만 3건 선별할 것.
    - [사회면 절대 제외 대상] 정치·탄핵·시국선언·집회·찬반 논쟁, 정부 부처·공공기관의 행정 오류·표기 논란·정책 발표, 연예인 개인 사건은 사회 & 사건사고에 절대 넣지 말 것.
 5. 날씨(weather) 작성 규칙:
    - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것 (예: 서울  맑음 (오전 맑음 / 오후 구름 많음)).
