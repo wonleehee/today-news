@@ -170,7 +170,7 @@ def main():
 {json.dumps(news_raw, ensure_ascii=False)}
 """
 
-    models_to_try = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
     response = None
     last_err = None
 
