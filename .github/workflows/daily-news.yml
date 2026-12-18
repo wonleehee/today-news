@@ -28,9 +28,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python scripts/update_news.py
 
-      - name: data.json 자동 커밋 및 푸시
+            - name: data.json 자동 커밋 및 푸시
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add data.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update daily news ($(TZ=Asia/Seoul date +%Y-%m-%d))" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update daily news ($(TZ=Asia/Seoul date +%Y-%m-%d))" && git pull --rebase origin main && git push)
