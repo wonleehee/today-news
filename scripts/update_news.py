@@ -171,7 +171,7 @@ def main():
 
     client = genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(timeout=30000),  # 30초 넘으면 대기하지 않고 다음 모델로 전환
+        http_options=types.HttpOptions(timeout=60000),  # 60초 여유 확보
     )
 
     prompt = f"""
@@ -240,7 +240,7 @@ def main():
 {json.dumps(news_raw, ensure_ascii=False)}
 """
 
-    models_to_try = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    models_to_try = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
     response = None
     last_err = None
 
