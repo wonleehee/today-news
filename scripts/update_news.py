@@ -34,6 +34,9 @@ class NewsItem(BaseModel):
 
 class DailyNewsData(BaseModel):
     weather: WeatherItem
+    market_summary: str = Field(
+        description="반드시 [주요 시장 지수·환율 데이터]의 실제 수치를 바탕으로 '원/달러 O,OOO.O원 (O.O%) · 코스피 O,OOO.OO (O.O%) · 코스닥 OOO.OO (O.O%) · 나스닥 OO,OOO.OO (O.O%)' 형식의 1줄 요약으로 작성"
+    )
     politics: list[NewsItem] = Field(description="정치 & 외교 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
     economy: list[NewsItem] = Field(
         description="경제 핵심 뉴스 정확히 3건 (1: 증시·환율·금리, 2: 대출 금리·부동산 금융 규제, 3: 생활물가·금융·세금)",
@@ -65,6 +68,45 @@ def fetch_seoul_weather() -> str:
         return json.dumps(summary, ensure_ascii=False)
     except Exception as e:
         return f"날씨 API 조회 실패: {e}"
+
+
+def fetch_market_indices() -> tuple[str, str]:
+    symbols = {
+        "원/달러": "KRW%3DX",
+        "코스피": "%5EKS11",
+        "코스닥": "%5EKQ11",
+        "나스닥": "%5EIXIC",
+        "WTI_유가": "CL%3DF",
+    }
+    headers = {"User-Agent": "Mozilla/5.0"}
+    results = {}
+    summary_parts = []
+    for name, sym in symbols.items():
+        try:
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1d&range=5d"
+            res = requests.get(url, headers=headers, timeout=10)
+            res.raise_for_status()
+            result = res.json()["chart"]["result"][0]
+            meta = result["meta"]
+            closes = [c for c in result["indicators"]["quote"][0]["close"] if c is not None]
+            cur = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
+            prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
+            if cur and prev:
+                diff = cur - prev
+                pct = (diff / prev) * 100
+                results[name] = {
+                    "price": round(cur, 2),
+                    "diff": round(diff, 2),
+                    "pct": round(pct, 2),
+                }
+                if name != "WTI_유가":
+                    sign = "+" if pct > 0 else ""
+                    unit = "원" if name == "원/달러" else ""
+                    price_str = f"{cur:,.1f}{unit}" if name == "원/달러" else f"{cur:,.2f}"
+                    summary_parts.append(f"{name} {price_str} ({sign}{pct:.2f}%)")
+        except Exception as e:
+            results[name] = f"조회 실패: {e}"
+    return json.dumps(results, ensure_ascii=False), " · ".join(summary_parts)
 
 
 def fetch_google_news_rss(query: str, limit: int = 25) -> list[dict]:
@@ -101,7 +143,6 @@ def main():
     else:
         all_data = {}
 
-    # 오늘 날짜를 제외한 최근 2일치 기사 제목 추출 (중복 회피용)
     past_dates = sorted([d for d in all_data.keys() if d < today_key])[-2:]
     recent_titles = []
     for d in past_dates:
@@ -111,6 +152,7 @@ def main():
                 recent_titles.append(f"[{d}] {item.get('title', '')}")
 
     weather_raw = fetch_seoul_weather()
+    market_raw, market_summary_fallback = fetch_market_indices()
     news_raw = {
         "정치_외교": fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=25),
         "경제_증시금리": fetch_google_news_rss("코스피 환율 기준금리 한은 연준", limit=20),
@@ -124,40 +166,39 @@ def main():
     prompt = f"""
 기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST)
 
-아래 제공된 서울 기상 데이터와 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
+아래 제공된 서울 기상 데이터, 주요 시장 지수·환율 데이터, 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
 
 [엄격한 작성 규칙]
 1. 구성:
    - weather: 서울 오늘 날씨 요약 (line1, line2)
+   - market_summary: [주요 시장 지수·환율 데이터] 기준 1줄 요약 (원/달러 · 코스피 · 코스닥 · 나스닥)
    - politics: 정치 & 외교 핵심 이슈 2건
    - economy: 경제 핵심 이슈 3건
    - society: 사회 & 사건사고 핵심 이슈 2건
 1-1. 미제공 수치·팩트 창작 절대 금지 (최우선 규칙):
-   - 본문(text)과 제목(title)에 기재하는 모든 숫자(가격, 달러, 퍼센트, 금액, 인원, 거리, 날짜, 형량 등)와 등락 방향은 반드시 아래 [최근 24시간 언론사별 헤드라인 데이터] 원문에 실제로 적힌 값만 사용할 것.
-   - 헤드라인 원문에 구체적인 수치가 없다면 임의로 숫자를 추정하거나 과거 기억으로 채워 넣지 말고, 수치를 생략한 채 사실관계(원인·동향·전망)만 요약할 것.
+   - 본문(text)과 제목(title)에 기재하는 모든 숫자(가격, 달러, 퍼센트, 금액, 인원, 거리, 날짜, 형량 등)와 등락 방향은 반드시 아래 [주요 시장 지수·환율 데이터] 또는 [최근 24시간 언론사별 헤드라인 데이터] 원문에 실제로 적힌 값만 사용할 것.
+   - 특히 국제유가(WTI)를 언급할 때는 반드시 [주요 시장 지수·환율 데이터]의 WTI_유가 price·pct 수치를 기준으로 상승/하락 방향을 맞추고, 제공된 데이터에 없는 숫자를 과거 기억이나 추측으로 절대 지어내지 말 것.
 2. 최근 이틀 중복 주제 금지 (매우 중요):
-   - 아래 [최근 이틀간 이미 다룬 기사 목록]과 동일한 사안·주제(예: 어제 이미 다룬 순방/출국, 동일 탄핵·정쟁, 주담대·DSR 규제, 연말정산 안내 등)는 오늘 다시 뽑지 말 것.
-   - 반드시 어제·그제 다루지 않은 새로운 후속 이슈나 다른 핵심 뉴스를 우선 선별할 것. (단, 완전히 새로운 결정적 국면 변화가 일어난 경우에만 예외 허용)
+   - 아래 [최근 이틀간 이미 다룬 기사 목록]과 동일한 사안·주제는 오늘 다시 뽑지 말 것.
+   - 반드시 어제·그제 다루지 않은 새로운 후속 이슈나 다른 핵심 뉴스를 우선 선별할 것.
 3. 경제(economy) 3건 고정 구성 규칙 (매우 중요):
    - 개별 기업(삼성전자, 현대차 등)의 실적·신제품·경영 소식은 절대 제외할 것.
    - 반드시 아래 순서대로 1건씩 총 3건을 작성할 것:
      * 1번 기사 [증시·환율·금리]: 코스피·코스닥 등락, 원·달러 환율 변동, 한·미 기준금리 등 금융시장 흐름
-     * 2번 기사 [대출 금리·부동산 금융 규제]: 단순 아파트 매매·전세 시세 중계 대신 시중은행 주담대·전세대출 금리 변동, 스트레스 DSR·LTV 규제, 정책대출(디딤돌·버팀목 등) 한도·금리 변화 위주
+     * 2번 기사 [대출 금리·부동산 금융 규제]: 시중은행 주담대·전세대출 금리 변동, 스트레스 DSR·LTV 규제, 정책대출 한도·금리 변화 위주
      * 3번 기사 [생활물가·금융·세금]: 장바구니 물가·공공요금·유류세, 예·적금 금리, 연말정산·세제 개편, 정부 민생 지원금 등 가계 실생활 직결 이슈
 4. 정치 & 사회 카테고리 분리 및 사건·사고 선별 규칙 (매우 중요):
    - politics(정치 & 외교)와 society(사회 & 사건사고)의 주제가 절대 겹치지 않게 할 것.
-   - [사회 & 사건사고(society) 전용 규칙] 반드시 지난 24시간 내 실제 발생한 물리적 사건·사고·범죄·재난(화재, 교통사고, 추락·붕괴, 산업재해, 강력범죄·사기·마약 검거 및 구속 등)만 선별할 것.
-   - [사회면 절대 제외 대상] 정치·탄핵·시국선언·집회·찬반 논쟁, 정부 부처·공공기관의 행정 오류·표기 논란·정책 발표, 연예인 개인 사건은 사회 & 사건사고에 절대 넣지 말 것.
+   - [사회 & 사건사고(society) 전용 규칙] 반드시 지난 24시간 내 실제 발생한 물리적 사건·사고·범죄·재난만 선별할 것.
+   - [사회면 절대 제외 대상] 정치·탄핵·시국선언·집회·찬반 논쟁, 정부 부처·공공기관의 행정 오류·표기 논란·정책 발표, 연예인 개인 사건은 절대 넣지 말 것.
 5. 날씨(weather) 작성 규칙:
-   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것 (예: 서울  맑음 (오전 맑음 / 오후 구름 많음)).
-   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식만 사용할 것 (예: 최저 2° / 최고 12° (체감 1°~11°)).
+   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것.
+   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식만 사용할 것.
    - 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
 6. 뉴스(politics/economy/society) 문체 규칙 (매우 중요 — 압축 명사구 단문):
    - 각 뉴스 항목의 text는 3~4개의 짧은 단문으로 작성할 것.
-   - [사전 배경·맥락 필수] 독자가 제목만 보고는 알 수 없는 '사건의 발단, 범행·갈등 경위, 정책 추진 배경'을 첫 문장~둘째 문장에서 구체적으로 짚어주되, 원문에 없는 수치나 사실은 지어내지 말 것.
    - [제목 반복 금지] 제목(title)에 쓴 주어와 서술 내용을 본문 첫 문장에서 그대로 다시 반복하지 말 것.
-   - [문장 전체 명사구화] 문장 끝('~함', '~임', '~됨', '~짐', '~림', '~다', '~요' 금지)뿐만 아니라, 문장 중간에서도 '~하면서', '~불거지며', '~높였고', '~인해', '~위해' 같은 동사·형용사 연결어미를 배제하고 명사·조사 중심의 압축된 명사구 단문으로 쓸 것.
-   - [상투어 금지] "귀추가 주목됨", "흐름이 주목됨", "신중한 접근이 요구됨", "사회적 파장을 고려한 결정임", "대립이 지속될 전망임" 같은 빈껍데기 문장은 절대 쓰지 말 것.
+   - [문장 전체 명사구화] 문장 끝('~함', '~임', '~됨', '~다', '~요' 금지)뿐만 아니라, 문장 중간에서도 동사·형용사 연결어미를 배제하고 명사·조사 중심의 압축된 명사구 단문으로 쓸 것.
    - URL 링크, 출처 표기, 줄바꿈(\\n) 문단 구분은 넣지 말 것.
 
 [최근 이틀간 이미 다룬 기사 목록 (중복 회피 대상)]
@@ -165,6 +206,9 @@ def main():
 
 [서울 기상청/Open-Meteo 데이터]
 {weather_raw}
+
+[주요 시장 지수·환율 데이터]
+{market_raw}
 
 [최근 24시간 언론사별 헤드라인 데이터]
 {json.dumps(news_raw, ensure_ascii=False)}
@@ -195,6 +239,8 @@ def main():
         raise RuntimeError(f"모든 모델 호출 실패. 마지막 오류: {last_err}")
 
     parsed = json.loads(response.text)
+    if market_summary_fallback:
+        parsed["market_summary"] = market_summary_fallback
 
     all_data[today_key] = parsed
     sorted_data = dict(sorted(all_data.items()))
