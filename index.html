@@ -476,7 +476,7 @@
     const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; };
     const pad = (n) => String(n).padStart(2, "0");
     const keyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    const SECTIONS = [["politics", "정치 & 외교"], ["economy", "경제"], ["society", "사회 & 사건사고"]];
+    const SECTIONS = [["politics", "정치 & 외교"], ["economy", "경제"], ["society", "사회"], ["incidents", "사건·사고"]];
     const WEATHER_CACHE_KEY = "daily_news_pinned_weather_v3";
 
     let days = {}, selected = keyOf(new Date()), isLoading = true, isLocating = false;
