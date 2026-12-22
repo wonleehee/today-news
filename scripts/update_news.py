@@ -30,12 +30,12 @@ class NewsItem(BaseModel):
     title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구, 사건·사고는 반드시 실제 시·구·동 또는 법원·경찰청명 포함)")
     text: str = Field(
         description=(
-            "제목(title)을 첫 문장에서 그대로 반복하지 말고, "
-            "① 사건·이슈의 사전 배경과 경위(일시·실제 행정구역명·대상·원인), "
-            "② 핵심 사실·피해·양측 입장(원문에 적힌 수치만 사용), "
-            "③ 구체적인 결정·처분·영향을 담은 3개의 짧은 단문. "
-            "'~조사 착수', '~수사 확대', '~합동 감식 진행', '~귀추가 주목됨' 같은 상투어 금지. "
-            "문장 끝과 문장 내부에서 동사·형용사 활용형을 최소화하고 압축된 명사구(체언 종결)로 끊어서 작성할 것."
+            "제목(title)을 첫 문장에서 그대로 반복하지 말고, 전체 120~180자 내외의 충실한 3문장으로 작성. "
+            "① 사건·이슈가 발생한 구체적 배경·원인·일시·대상·기관명, "
+            "② 핵심 사실·수치·쟁점·양측 입장(원문에 적힌 수치만 사용), "
+            "③ 구체적인 결정·처분·시장 및 생활 영향. "
+            "너무 짧은 단어 나열식 단문 금지. 문장 끝은 깔끔하게 명사형('~기록.', '~확정.', '~전망.', '~발표.')으로 마무리하되, "
+            "문장 내부는 독자가 맥락을 충분히 이해할 수 있도록 조사와 수식어를 자연스럽게 사용해 설명할 것."
         )
     )
 
@@ -188,43 +188,45 @@ def main():
                     if len(w) >= 2 and w not in common_words:
                         banned_words.add(w)
 
-    # 2. 비정치 섹션(경제/사회/사건사고)에서 정치·안보 기사 원천 삭제
+    # 2. 비정치 섹션(경제/사회/사건사고)에서 명백한 정치·정당 기사 및 전세사기만 제외
     pol_banned = {
-        "대통령", "청와대", "여당", "야당", "국회", "의원", "정당", "국민의힘", "민주당",
+        "대통령", "청와대", "여당", "야당", "국회", "국민의힘", "민주당",
         "개혁신당", "조국혁신당", "최고위원", "당원권", "공천", "탄핵", "대법원장",
-        "시국선언", "기자회견", "정상회담", "외교", "국방", "모병제", "신년회견",
-        "지지율", "장관", "청문회", "국정", "내각", "인사", "비서실장", "트럼프", "백악관",
+        "시국선언", "모병제", "신년회견", "지지율", "청문회", "비서실장",
     }
+    incidents_extra_banned = {"전세사기", "보증금 편취", "빌라왕"}
 
     def filter_duplicates(rss_list: list[dict]) -> list[dict]:
         return [a for a in rss_list if sum(1 for bw in banned_words if bw in a.get("title", "")) < 2]
 
-    def filter_non_politics(rss_list: list[dict]) -> list[dict]:
-        # 원본 복구 안전장치 제거: 정치 단어가 있으면 무조건 버림
-        clean = [a for a in rss_list if not any(bw in a.get("title", "") for bw in pol_banned)]
-        deduped = filter_duplicates(clean)
-        return deduped if len(deduped) >= 5 else clean
+    def filter_non_politics(rss_list: list[dict], extra_banned: set[str] | None = None) -> list[dict]:
+        banned = pol_banned | (extra_banned or set())
+        clean = [a for a in rss_list if not any(bw in a.get("title", "") for bw in banned)]
+        if len(clean) >= 3:
+            deduped = filter_duplicates(clean)
+            return deduped if len(deduped) >= 3 else clean
+        return rss_list[:15]
 
     # 3. 요일별 경제 테마 로테이션 (월·수·금·일 = A조 / 화·목·토 = B조)
     weekday = now_kst.weekday()
     if weekday in (0, 2, 4, 6):
         econ_group_name = "A조"
         econ_queries = {
-            "글로벌거시": "미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기",
-            "산업트렌드": "AI 반도체 에너지 모빌리티 조선 바이오 설비투자 공급망",
-            "생활물가세제": "소비자물가 공공요금 유류세 세제 지원금 연말정산",
+            "글로벌거시": "금리 환율 관세 유가",
+            "산업트렌드": "반도체 AI 바이오 조선",
+            "생활물가세제": "물가 공공요금 세제 지원금",
         }
         econ_rule = "1번 글로벌 거시·통상 / 2번 산업 트렌드(개별 기업 단독 소식 제외) / 3번 생활물가·세금·지원금"
     else:
         econ_group_name = "B조"
         econ_queries = {
-            "금융자본": "국채 금리 채권 외환 원자재 금값 비트코인 자본 유출입",
-            "부동산주거": "아파트 청약 분양 전월세 주담대 스트레스DSR 공급 대책",
-            "소비고용": "내수 소비 유통 소매판매 고용지표 실업률 최저임금 노동",
+            "금융자본": "국채 금리 환율 금값",
+            "부동산주거": "아파트 청약 분양 전월세",
+            "소비고용": "소비 유통 고용 최저임금",
         }
         econ_rule = "1번 금융시장·자본 흐름 / 2번 부동산·청약·대출 / 3번 소비·유통·고용 트렌드"
 
-    # 4. 섹션별 RSS 분리 수집
+    # 4. 섹션별 RSS 분리 수집 (짧고 잘 걸리는 검색어 사용)
     print("날씨·시장 지수·뉴스 RSS 수집 중...")
     weather_raw = fetch_seoul_weather()
     market_raw = fetch_market_indices()
@@ -238,11 +240,12 @@ def main():
         economy_rss[k] = filter_non_politics(fetch_google_news_rss(q, limit=50))
 
     society_rss = filter_non_politics(
-        fetch_google_news_rss("교육 복지 노동 환경 인구 교통 디지털 의료 제도 대학 병원", limit=50)
+        fetch_google_news_rss("교육 복지 의료 환경", limit=50)
     )
     incidents_rss = filter_non_politics(
-        fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=40)
-        + fetch_google_news_rss("구속 송치 징역 선고 전세사기 해킹 경찰 소방", limit=40)
+        fetch_google_news_rss("화재 추돌 붕괴 산재", limit=40)
+        + fetch_google_news_rss("구속 징역 선고 경찰", limit=40),
+        extra_banned=incidents_extra_banned,
     )
 
     print(
@@ -263,11 +266,12 @@ def main():
     common_style_rule = f"""
 [공통 작성 규칙]
 - 기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST)
-- 수치·팩트 환각 금지: 제공된 헤드라인 원문에 실제로 적힌 수치·사실만 사용.
+- 수치·팩트 환각 금지: 제공된 헤드라인 원문에 실제로 적힌 수치·사실만 사용. 없는 숫자를 추정하거나 지어내지 말 것.
 - 최근 3일 중복 회피 대상 (동일 인물·사안 금지):
 {history_text}
-- 문체: 각 기사 text는 3개의 짧은 단문. 제목(title) 내용을 첫 문장에서 그대로 반복 금지.
-  문장 끝과 내부에서 동사·형용사 활용형을 최소화하고 압축된 명사구(체언 종결)로 작성.
+- 문체: 너무 짧은 단문으로 자르지 말고, 전체 120~180자 내외의 3문장으로 배경과 원인을 충분히 설명할 것.
+  제목(title) 내용을 첫 문장에서 그대로 반복 금지.
+  문장 끝은 깔끔하게 명사구(체언 종결)로 마무리하되, 문장 내부는 조사와 수식어를 자연스럽게 사용해 육하원칙이 잘 드러나게 쓸 것.
   "조사 착수", "수사 확대", "합동 감식 진행", "귀추가 주목됨", "대립이 지속될 전망임" 같은 상투어 및 URL·출처 표기 금지.
 """
 
@@ -331,7 +335,7 @@ def main():
     inc_prompt = f"""
 아래 [사건·사고 헤드라인] 안에서만 실제 발생한 화재·교통사고·붕괴·폭발·산재·단수·정전 또는 범죄 구속·송치·주요 법원 판결·해킹 등 실제 사건 정확히 3건을 선별해 작성하라.
 - 반드시 원문에 나온 실제 행정구역명(시·구·동) 또는 관할 법원·경찰청·소방서 명칭을 명시할 것.
-- 정치·정당 징계·인사 교체론·외교·청와대·집회·단순 안전점검 홍보는 절대 제외.
+- 전세사기·보증금 편취, 정치·정당 징계·인사 교체론·외교·청와대·집회·단순 안전점검 홍보는 절대 제외.
 {common_style_rule}
 
 [사건·사고 헤드라인]
