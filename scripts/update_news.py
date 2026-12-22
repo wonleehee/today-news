@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import json
 import urllib.parse
@@ -30,15 +31,15 @@ class NewsItem(BaseModel):
     title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구, 사건·사고는 반드시 실제 시·구·동 또는 도로명 포함)")
     text: str = Field(
         description=(
-            "제목(title)을 첫 문장에서 그대로 반복하지 말고, 전체 120~180자 내외의 충실한 3문장으로 작성. "
-            "① 사건·이슈가 발생한 구체적 배경·원인·일시·대상·기관명, "
+            "제목(title)을 첫 문장에서 그대로 반복하지 말고, 전체 120~180자 내외의 3문장으로 작성. "
+            "① 사건·이슈의 배경·원인·일시·대상·기관명, "
             "② 핵심 사실·수치·쟁점·양측 입장(원문에 적힌 수치만 사용), "
             "③ 구체적인 결정·처분·시장 및 생활 영향. "
-            "너무 짧은 단어 나열식 단문 금지. 문장 끝은 깔끔하게 명사형('~기록.', '~확정.', '~전망.', '~발표.')으로 마무리하되, "
-            "문장 내부는 독자가 맥락을 충분히 이해할 수 있도록 조사와 수식어를 자연스럽게 사용해 설명할 것."
+            "절대 'OO 보도에 따르면', 'OO에 따르면', 언론사 이름을 넣지 말 것. "
+            "모든 문장(첫째·둘째·셋째)의 마침표(.) 앞 글자가 절대 '다', '요', '함', '임', '됨', '짐', '림'으로 끝나지 않게 하고, "
+            "반드시 순수 명사 또는 명사구(예: '~발표.', '~확정.', '~기록.', '~하락 마감.', '~우려 심화.', '~시행 예정.')로만 끝맺을 것."
         )
     )
-
 
 
 class DailyNewsData(BaseModel):
@@ -131,6 +132,25 @@ def fetch_google_news_rss(query: str, limit: int = 35) -> list[dict]:
             print(f"[RSS {attempt+1}/3 실패] {query}: {e}")
             time.sleep(2)
     return items
+
+
+def clean_article_text(text: str) -> str:
+    # "OO 보도에 따르면", "OO에 따르면" 같은 출처 인용 멘트 강제 제거
+    cleaned = re.sub(r"^\s*[^,.]{1,20}\s*(보도|기사|취재|매체|언론)에\s*따르면\s*,?\s*", "", text)
+    cleaned = re.sub(r"\s*[^,.]{1,20}\s*(보도|기사|취재)에\s*따르면\s*,?\s*", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def has_forbidden_ending(parsed: dict) -> list[str]:
+    bad = []
+    for cat in ["politics", "economy", "society", "incidents"]:
+        for item in parsed.get(cat, []):
+            txt = item.get("text", "")
+            # 마침표 앞이 다/요/함/임/됨 으로 끝나는 문장 탐지
+            if re.search(r"(다|요|함|임|됨)\.", txt):
+                bad.append(f"[{cat}] {item.get('title', '')}")
+    return bad
 
 
 def main():
@@ -276,12 +296,15 @@ def main():
    - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식
    - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식
    - 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
-7. 뉴스(politics/economy/society/incidents) 문체 규칙:
-   - 각 뉴스 항목의 text는 너무 짧은 단문으로 자르지 말고, 전체 120~180자 내외의 3문장으로 배경과 원인을 충분히 설명할 것.
+7. 뉴스(politics/economy/society/incidents) 문체 규칙 (최우선 강제):
+   - 각 뉴스 항목의 text는 전체 120~180자 내외의 3문장으로 배경과 원인을 충실히 설명할 것.
    - 제목(title)에 쓴 내용을 본문 첫 문장에서 그대로 반복하지 말 것.
-   - 문장 끝은 깔끔하게 명사구(체언 종결)로 마무리하되, 문장 내부는 지나치게 압축하지 말고 육하원칙(일시·장소·대상·원인·수치)이 잘 드러나게 자연스럽게 쓸 것.
+   - [출처 멘트 절대 금지] "시사저널 보도에 따르면", "한국일보 보도에 따르면", "자유일보 보도에 따르면", "OO 보도에 따르면" 등 언론사명과 인용 멘트를 절대 쓰지 말 것.
+   - [순수 명사구 종결 필수] 본문(text)의 첫 번째, 두 번째, 세 번째 문장 모두 마침표(.) 바로 앞 글자가 절대 '다', '요', '함', '임', '됨', '짐', '림'으로 끝나지 않게 작성할 것.
+     * 나쁜 예: "당원권 2년 정지가 최종 확정됐다. 최고위원직을 상실했다. 징계 후폭풍이 이어질 전망이다."
+     * 좋은 예: "당원권 2년 정지 처분 최종 확정. 최고위원직 상실과 여당 공천 제한 결과. 당내 정치 지형 변화와 추가 징계 후폭풍 우려."
    - "조사 착수", "수사 확대", "합동 감식 진행", "귀추가 주목됨", "대립이 지속될 전망임" 같은 상투어 금지.
-   - URL 링크, 출처 표기, 줄바꿈(\n) 금지.
+   - URL 링크, 줄바꿈(\\n) 금지.
 
 
 [최근 3일간 이미 다룬 기사 목록 (동일 주제·키워드 절대 회피)]
@@ -298,30 +321,46 @@ def main():
 """
 
     models_to_try = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
-    response = None
+    parsed = None
     last_err = None
 
     for model_name in models_to_try:
         try:
             print(f"모델 시도 중: {model_name}")
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=DailyNewsData,
-                    temperature=0.2,
-                ),
-            )
-            break
+            for try_idx in range(2):
+                extra_msg = ""
+                if try_idx == 1:
+                    extra_msg = "\n\n[재요청 경고] 직전 응답에 '~다.', '~요.', '~함.', '~임.'으로 끝난 문장이 포함됨. 모든 문장의 마침표 앞을 반드시 순수 명사(예: 확정, 기록, 전망, 우려, 발표)로 바꿀 것."
+
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt + extra_msg,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=DailyNewsData,
+                        temperature=0.2,
+                    ),
+                )
+                candidate = json.loads(response.text)
+
+                # 출처 인용 멘트 강제 제거
+                for cat in ["politics", "economy", "society", "incidents"]:
+                    for item in candidate.get(cat, []):
+                        item["text"] = clean_article_text(item.get("text", ""))
+
+                bad_items = has_forbidden_ending(candidate)
+                parsed = candidate
+                if not bad_items:
+                    break
+                print(f"[{model_name}] 금지 어미 감지(재시도): {bad_items}")
+            if parsed is not None:
+                break
         except Exception as e:
             print(f"[{model_name}] 실패: {e}")
             last_err = e
 
-    if response is None:
+    if parsed is None:
         raise RuntimeError(f"모든 모델 호출 실패. 마지막 오류: {last_err}")
-
-    parsed = json.loads(response.text)
 
     all_data[today_key] = parsed
     sorted_data = dict(sorted(all_data.items()))
