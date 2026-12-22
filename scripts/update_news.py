@@ -31,10 +31,10 @@ class NewsItem(BaseModel):
         description=(
             "제목(title)을 첫 문장에서 그대로 반복하지 말고, "
             "① 사건·이슈의 사전 배경과 경위(일시·실제 행정구역명·대상·원인), "
-            "② 핵심 수치·사실·피해·양측 입장, "
+            "② 핵심 사실·피해·양측 입장(원문에 적힌 수치만 사용), "
             "③ 구체적인 결정·처분·영향을 담은 3개의 짧은 단문. "
             "'~조사 착수', '~수사 확대', '~합동 감식 진행' 같은 뻔한 상투적 마무리 문장은 절대 넣지 말 것. "
-            "문장 끝뿐만 아니라 문장 내부에서도 '~하면서', '~불거지며', '~높였고', '~위해' 같은 동사·형용사 활용형을 최소화하고, "
+            "문장 끝뿐만 아니라 문장 내부에서도 동사·형용사 활용형을 최소화하고, "
             "각 문장을 서술어 없는 압축된 명사구(체언 종결)로 끊어서 작성할 것."
         )
     )
@@ -113,21 +113,19 @@ def fetch_market_indices() -> str:
     return json.dumps(results, ensure_ascii=False)
 
 
-def fetch_google_news_rss(query: str, limit: int = 25) -> list[dict]:
+def fetch_google_news_rss(query: str, limit: int = 35) -> list[dict]:
     encoded = urllib.parse.quote(f"{query} when:1d")
     url = f"https://news.google.com/rss/search?q={encoded}&hl=ko&gl=KR&ceid=KR:ko"
     items = []
-    try:
-        res = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-        res.raise_for_status()
-        root = ET.fromstring(res.text)
-        for item in root.findall("./channel/item")[:limit]:
-            title = item.findtext("title") or ""
-            pub_date = item.findtext("pubDate") or ""
-            source = item.findtext("source") or ""
+    res = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+    res.raise_for_status()
+    root = ET.fromstring(res.text)
+    for item in root.findall("./channel/item")[:limit]:
+        title = item.findtext("title") or ""
+        pub_date = item.findtext("pubDate") or ""
+        source = item.findtext("source") or ""
+        if title:
             items.append({"title": title, "source": source, "pubDate": pub_date})
-    except Exception as e:
-        items.append({"error": str(e)})
     return items
 
 
@@ -147,9 +145,16 @@ def main():
     else:
         all_data = {}
 
-    # 최근 3일치 제목 + 요약 앞부분 추출 (주제·키워드 중복 원천 차단용)
+    # 1. 최근 3일치 제목에서 중복 방지용 핵심 단어 추출
     past_dates = sorted([d for d in all_data.keys() if d < today_key])[-3:]
+    banned_words = set()
     recent_history = []
+    common_words = {
+        "서울시", "경기도", "서울특별시", "한국", "정부", "발생", "수급", "선고",
+        "사기", "혐의", "가격", "변화", "시장", "아파트", "주택", "단지", "동향",
+        "수출", "수출입", "산업", "반도체", "경제", "사회", "정치", "외교", "화재",
+    }
+
     for d in past_dates:
         day_obj = all_data[d]
         for cat in ["politics", "economy", "society"]:
@@ -157,21 +162,39 @@ def main():
                 t = item.get("title", "")
                 snippet = item.get("text", "")[:45]
                 recent_history.append(f"[{d} / {cat}] {t} ({snippet}...)")
+                for w in t.replace(",", " ").replace(".", " ").split():
+                    if len(w) >= 2 and w not in common_words:
+                        banned_words.add(w)
+
+    # 2. RSS 기사 중 최근 3일치 핵심 단어가 2개 이상 겹치면 코드 단계에서 강제 삭제
+    def filter_duplicates(rss_list: list[dict]) -> list[dict]:
+        filtered = []
+        for article in rss_list:
+            title = article.get("title", "")
+            hit = sum(1 for bw in banned_words if bw in title)
+            if hit < 2:
+                filtered.append(article)
+        return filtered if len(filtered) >= 5 else rss_list
 
     weather_raw = fetch_seoul_weather()
     market_raw = fetch_market_indices()
     news_raw = {
-        "정치_외교": fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=25),
-        "경제_글로벌거시": fetch_google_news_rss("미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기", limit=25),
-        "경제_산업트렌드": fetch_google_news_rss("반도체 AI 배터리 조선 바이오 수출 설비투자 산업통상자원부 공급망", limit=25),
-        "경제_생활가계": fetch_google_news_rss("소비자물가 공공요금 아파트 청약 전월세 예금금리 세제 지원금", limit=25),
-        "사회_중대사고재난": fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=25),
-        "사회_주요수사판결": fetch_google_news_rss("구속 송치 징역 선고 대법원 검찰 경찰 전세사기 해킹", limit=25),
+        "정치_외교": filter_duplicates(fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=35)),
+        "경제_글로벌거시": filter_duplicates(fetch_google_news_rss("미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기", limit=35)),
+        "경제_산업트렌드": filter_duplicates(fetch_google_news_rss("반도체 AI 배터리 조선 바이오 수출 설비투자 산업통상자원부 공급망", limit=35)),
+        "경제_생활가계": filter_duplicates(fetch_google_news_rss("소비자물가 공공요금 아파트 청약 전월세 예금금리 세제 지원금", limit=35)),
+        "사회_중대사고재난": filter_duplicates(fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=35)),
+        "사회_주요수사판결": filter_duplicates(fetch_google_news_rss("구속 송치 징역 선고 대법원 검찰 경찰 전세사기 해킹", limit=35)),
     }
+
+    total_articles = sum(len(v) for v in news_raw.values())
+    print(f"수집된 총 뉴스 헤드라인 수(필터 후): {total_articles}")
+    if total_articles < 10:
+        raise RuntimeError(f"Google 뉴스 RSS 수집량이 비정상적으로 적습니다 ({total_articles}건). 가짜 뉴스 생성을 막기 위해 중단합니다.")
 
     client = genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(timeout=60000),  # 60초 여유 확보
+        http_options=types.HttpOptions(timeout=60000),
     )
 
     prompt = f"""
@@ -184,48 +207,38 @@ def main():
    - weather: 서울 오늘 날씨 요약 (line1, line2)
    - market: 제공된 [주요 시장 지수·환율 데이터]를 바탕으로 반드시 [원/달러, 코스피, 코스닥, 나스닥] 순서의 4개 지표 카드 작성
      * 원/달러 value는 '1,326.58원', change는 '+3.26원 (+0.25%)' 형식
-     * 코스피·코스닥·나스닥 value는 천단위 콤마 포함 소수점 둘째자리(예: '5,073.97'), change는 '+0.19%' 또는 '-1.18%' 형식
+     * 코스피·코스닥·나스닥 value는 천단위 콤마 포함 소수점 둘째자리, change는 '+0.19%' 또는 '-1.18%' 형식
    - politics: 정치 & 외교 핵심 이슈 2건
    - economy: 경제 핵심 이슈 3건
    - society: 사회 & 사건사고 핵심 이슈 3건
 1-1. 수치·팩트 환각 절대 금지 (최우선 준수):
-   - 기사 본문(text)에 쓰는 모든 수치(유가, 금리, 환율, 수출액, 피해 규모 등)와 상승/하락 방향은 반드시 아래 [주요 시장 지수·환율 데이터] 또는 [최근 24시간 언론사별 헤드라인 데이터] 원문에 실제로 적힌 값만 사용할 것.
-   - 특히 국제유가(WTI)를 언급할 때는 반드시 [주요 시장 지수·환율 데이터]의 WTI_유가 price·pct 수치를 기준으로 상승/하락 방향을 맞추고, 제공된 데이터에 없는 숫자를 과거 기억이나 추측으로 절대 지어내지 말 것.
-2. 최근 3일간 주제·키워드 중복 절대 금지 (매우 중요):
-   - 아래 [최근 3일간 이미 다룬 기사 목록]과 동일한 사안, 같은 정책 키워드는 제목을 바꿔서라도 절대 다시 뽑지 말 것.
-   - 매일 같은 레퍼토리가 반복되지 않도록, 반드시 최근 3일간 다루지 않은 새로운 소재와 수치를 우선 선별할 것.
-3. 경제(economy) 3건 구성 규칙 (3개 축에서 1건씩 선별):
-   - 개별 특정 기업(삼성전자, 현대차 등)의 단독 실적·신제품·인사 소식은 절대 제외할 것.
-   - 3건이 서로 다른 분야가 되도록 아래 3개 축에서 반드시 1건씩 선별할 것:
-     * 1번 기사 [글로벌 거시경제 & 통상]: 미 연준(Fed)·주요국 중앙은행 통화정책, 미국·중국·유럽 경기·물가·고용 지표, 글로벌 관세·통상 갈등, 국제 유가·원자재·환율 거시 흐름 등
-     * 2번 기사 [산업 트렌드 & 수출·투자]: 개별 기업이 아닌 반도체·AI·배터리·조선·방산·바이오·자동차 등 **한국 주력 산업 전반의 수출입 통계, 글로벌 공급망 재편, 대규모 설비투자 흐름, 정부의 산업 육성·규제 완화 정책** 등
-     * 3번 기사 [생활물가 & 부동산·가계경제]: 농축수산물·공공요금·유류세 변동, 아파트 청약·전월세 동향, 예·적금·ISA 금리 및 세제·민생 지원금 등 구체적 날짜와 수치가 있는 생활경제 이슈
-4. 사회 & 사건사고(society) 3건 선별 기준 및 구체적 지역명 규칙 (최우선 준수):
-   - [선별 기준 — 중대성과 파급력 우선] 아래 3가지 유형 중 파급력이 큰 실제 사건·사고만 3건 선별할 것:
-     1) 대형 화재·교통사고·붕괴·폭발·중대산업재해 또는 대규모 단수·정전·통신장애 등 인명·재산·시민 불편 피해가 큰 물리적 사고·재난
-     2) 다수 피해자 사기(전세사기·투자사기 조직 총책 등), 중대 강력범죄 구속·송치, 대법원·주요 법원의 사회적 파장이 큰 판결 선고
-     3) 대규모 개인정보 유출·해킹, 유해물질·리콜 등 시민 생활 안전과 직결된 중대 사건
-   - [구체적 지역명 강제] 사건·사고·재난·범죄 기사는 절대 '도심', '수도권', '지방', '한 아파트', '일부 지역', '한 공사장'처럼 두루뭉술하게 뭉뚱그려 쓰지 말 것. 반드시 기사 원문에 나온 실제 행정구역명(예: 서울 강남구, 경기 화성시 동탄동, 인천 부평구, 경부고속도로 천안IC 인근 등)이나 관할 법원·수사기관 명칭을 제목과 본문에 정확히 명시할 것.
-   - [사회면 절대 제외 대상]
-     * 실제 지명·법원·수사기관명을 확인할 수 없는 모호한 기사
-     * 단순 말단 보이스피싱 수거책 검거나 경미한 접촉사고 같은 단발성 잡사건
-     * 정치·탄핵·시국선언·집회·찬반 논쟁, 정부 부처의 단순 안전 점검 홍보·예방 캠페인·정책 발표, 연예인 개인 가십
+   - 본문(text)과 제목(title)에 쓰는 모든 수치(가격, 유가, 금리, 환율, 수출액, 피해 규모 등)와 상승/하락 방향은 반드시 아래 [주요 시장 지수·환율 데이터] 또는 [최근 24시간 언론사별 헤드라인 데이터] 원문에 실제로 적힌 값만 사용할 것.
+   - 제공된 데이터에 없는 숫자를 과거 기억이나 추측으로 절대 지어내지 말고, 수치가 없으면 사실관계만 담백하게 적을 것.
+2. 최근 3일간 인물·사안 중복 절대 금지 (최우선 준수):
+   - 아래 [최근 3일간 이미 다룬 기사 목록]과 동일한 사안, 같은 인물·지역·키워드는 제목을 바꿔서라도 절대 다시 뽑지 말 것.
+   - 반드시 제공된 [최근 24시간 언론사별 헤드라인 데이터] 안에 실제로 존재하는 새로운 기사만 선별할 것.
+3. 경제(economy) 3건 구성 규칙:
+   - 개별 특정 기업(삼성전자, 현대차 등)의 단독 실적·신제품·인사 소식은 제외할 것.
+   - 아래 3개 축에서 반드시 1건씩 선별할 것:
+     * 1번 기사 [글로벌 거시경제 & 통상]
+     * 2번 기사 [산업 트렌드 & 수출·투자]
+     * 3번 기사 [생활물가 & 부동산·가계경제]
+4. 사회 & 사건사고(society) 3건 선별 기준 및 구체적 지역명 규칙:
+   - 대형 화재·교통사고·붕괴·폭발·중대산업재해, 다수 피해자 사기·중대 강력범죄 구속·송치·주요 법원 판결, 대규모 개인정보 유출·해킹 등 실제 사건 3건을 선별할 것.
+   - 반드시 기사 원문에 나온 실제 행정구역명이나 관할 법원·수사기관 명칭을 명시할 것.
+   - 정치·탄핵·시국선언·집회, 정부 부처의 단순 안전 점검 홍보·예방 캠페인, 연예인 개인 가십은 제외할 것.
 5. 정치 & 사회 카테고리 분리:
-   - politics(정치 & 외교)와 society(사회 & 사건사고)의 주제가 절대 겹치지 않게 할 것.
+   - politics와 society의 주제가 겹치지 않게 할 것.
 6. 날씨(weather) 작성 규칙:
-   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식만 사용할 것 (예: 서울  맑음 (오전 맑음 / 오후 구름 많음)).
-   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식만 사용할 것 (예: 최저 2° / 최고 12° (체감 1°~11°)).
+   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식
+   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식
    - 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
-7. 뉴스(politics/economy/society) 문체 규칙 (매우 중요 — 압축 명사구 단문):
+7. 뉴스(politics/economy/society) 문체 규칙:
    - 각 뉴스 항목의 text는 3개의 짧은 단문으로 작성할 것.
-   - [사전 배경·맥락 필수] 독자가 제목만 보고는 알 수 없는 '사건의 발단, 범행·갈등 경위, 정책 추진 배경'을 첫 문장~둘째 문장에서 구체적 육하원칙(일시, 구체적 행정구역명, 대상, 원인, 수치)으로 짚어줄 것.
-   - [제목 반복 금지] 제목(title)에 쓴 주어와 서술 내용을 본문 첫 문장에서 그대로 다시 반복하지 말 것.
-   - [문장 전체 명사구화] 문장 끝('~함', '~임', '~됨', '~짐', '~림', '~다', '~요' 금지)뿐만 아니라, 문장 중간에서도 '~하면서', '~불거지며', '~높였고', '~인해', '~위해' 같은 동사·형용사 연결어미를 배제하고 명사·조사 중심의 압축된 명사구 단문으로 쓸 것.
-   - [상투적 마무리 문장 절대 금지]
-     * 모든 사건·사고 끝에 관성처럼 붙는 "조사 착수", "수사 확대", "합동 감식 진행", "추가 안전 점검 실시", "경위 파악 중", "후속 조치 예정" 같은 뻔한 문장은 절대 쓰지 말 것.
-     * "귀추가 주목됨", "흐름이 주목됨", "신중한 접근이 요구됨", "대립이 지속될 전망임" 같은 빈껍데기 문장도 금지.
-     * 세 번째 문장까지 오직 확인된 실제 사실·수치·피해 규모·처분 결과만 담백하게 적을 것.
-   - URL 링크, 출처 표기, 줄바꿈(\\n) 문단 구분은 넣지 말 것.
+   - 제목(title)에 쓴 내용을 본문 첫 문장에서 그대로 반복하지 말 것.
+   - 문장 끝과 문장 내부에서 동사·형용사 활용형을 배제하고 압축된 명사구(체언 종결)로 쓸 것.
+   - "조사 착수", "수사 확대", "합동 감식 진행", "귀추가 주목됨", "대립이 지속될 전망임" 같은 상투어 금지.
+   - URL 링크, 출처 표기, 줄바꿈(\\n) 금지.
 
 [최근 3일간 이미 다룬 기사 목록 (동일 주제·키워드 절대 회피)]
 {chr(10).join(recent_history) if recent_history else "없음"}
