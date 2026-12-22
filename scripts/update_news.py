@@ -1,5 +1,4 @@
 import os
-import re
 import time
 import json
 import urllib.parse
@@ -28,31 +27,30 @@ class MarketQuote(BaseModel):
 
 
 class NewsItem(BaseModel):
-    title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구, 사건·사고는 반드시 실제 시·구·동 또는 도로명 포함)")
+    title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구, 사건·사고는 반드시 실제 시·구·동 또는 법원·경찰청명 포함)")
     text: str = Field(
         description=(
-            "제목(title)을 첫 문장에서 그대로 반복하지 말고, 전체 120~180자 내외의 3문장으로 작성. "
-            "① 사건·이슈의 배경·원인·일시·대상·기관명, "
-            "② 핵심 사실·수치·쟁점·양측 입장(원문에 적힌 수치만 사용), "
-            "③ 구체적인 결정·처분·시장 및 생활 영향. "
-            "절대 'OO 보도에 따르면', 'OO에 따르면', 언론사 이름을 넣지 말 것. "
-            "모든 문장(첫째·둘째·셋째)의 마침표(.) 앞 글자가 절대 '다', '요', '함', '임', '됨', '짐', '림'으로 끝나지 않게 하고, "
-            "반드시 순수 명사 또는 명사구(예: '~발표.', '~확정.', '~기록.', '~하락 마감.', '~우려 심화.', '~시행 예정.')로만 끝맺을 것."
+            "제목(title)을 첫 문장에서 그대로 반복하지 말고, "
+            "① 사건·이슈의 사전 배경과 경위(일시·실제 행정구역명·대상·원인), "
+            "② 핵심 사실·피해·양측 입장(원문에 적힌 수치만 사용), "
+            "③ 구체적인 결정·처분·영향을 담은 3개의 짧은 단문. "
+            "'~조사 착수', '~수사 확대', '~합동 감식 진행', '~귀추가 주목됨' 같은 상투어 금지. "
+            "문장 끝과 문장 내부에서 동사·형용사 활용형을 최소화하고 압축된 명사구(체언 종결)로 끊어서 작성할 것."
         )
     )
 
 
-class DailyNewsData(BaseModel):
+class WeatherMarketData(BaseModel):
     weather: WeatherItem
     market: list[MarketQuote] = Field(
         description="원/달러, 코스피, 코스닥, 나스닥 4개 시장 지표 카드",
         min_length=4,
         max_length=4,
     )
-    politics: list[NewsItem] = Field(description="정치 & 외교 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
-    economy: list[NewsItem] = Field(description="오늘의 지정된 3가지 테마별 경제 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
-    society: list[NewsItem] = Field(description="사회 현안·제도·생활 변화 뉴스 정확히 2건 (정치·사건사고 제외)", min_length=2, max_length=2)
-    incidents: list[NewsItem] = Field(description="사건·사고·범죄·판결 뉴스 정확히 2건 (정치·집회·전세사기 제외)", min_length=2, max_length=2)
+
+
+class SectionNewsData(BaseModel):
+    items: list[NewsItem] = Field(description="해당 섹션 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
 
 
 def fetch_seoul_weather() -> str:
@@ -85,7 +83,6 @@ def fetch_market_indices() -> str:
         "코스피": "%5EKS11",
         "코스닥": "%5EKQ11",
         "나스닥": "%5EIXIC",
-        "WTI_유가": "CL%3DF",
     }
     headers = {"User-Agent": "Mozilla/5.0"}
     results = {}
@@ -112,7 +109,7 @@ def fetch_market_indices() -> str:
     return json.dumps(results, ensure_ascii=False)
 
 
-def fetch_google_news_rss(query: str, limit: int = 35) -> list[dict]:
+def fetch_google_news_rss(query: str, limit: int = 50) -> list[dict]:
     encoded = urllib.parse.quote(f"{query} when:1d")
     url = f"https://news.google.com/rss/search?q={encoded}&hl=ko&gl=KR&ceid=KR:ko"
     items = []
@@ -134,23 +131,25 @@ def fetch_google_news_rss(query: str, limit: int = 35) -> list[dict]:
     return items
 
 
-def clean_article_text(text: str) -> str:
-    # "OO 보도에 따르면", "OO에 따르면" 같은 출처 인용 멘트 강제 제거
-    cleaned = re.sub(r"^\s*[^,.]{1,20}\s*(보도|기사|취재|매체|언론)에\s*따르면\s*,?\s*", "", text)
-    cleaned = re.sub(r"\s*[^,.]{1,20}\s*(보도|기사|취재)에\s*따르면\s*,?\s*", " ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned
-
-
-def has_forbidden_ending(parsed: dict) -> list[str]:
-    bad = []
-    for cat in ["politics", "economy", "society", "incidents"]:
-        for item in parsed.get(cat, []):
-            txt = item.get("text", "")
-            # 마침표 앞이 다/요/함/임/됨 으로 끝나는 문장 탐지
-            if re.search(r"(다|요|함|임|됨)\.", txt):
-                bad.append(f"[{cat}] {item.get('title', '')}")
-    return bad
+def call_gemini_with_fallback(client, prompt: str, schema, models_to_try: list[str]):
+    last_err = None
+    for model_name in models_to_try:
+        try:
+            print(f"  모델 시도 중: {model_name}")
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                    temperature=0.2,
+                ),
+            )
+            return json.loads(response.text)
+        except Exception as e:
+            print(f"  [{model_name}] 실패: {e}")
+            last_err = e
+    raise RuntimeError(f"모든 모델 호출 실패. 마지막 오류: {last_err}")
 
 
 def main():
@@ -184,191 +183,177 @@ def main():
         for cat in ["politics", "economy", "society", "incidents"]:
             for item in day_obj.get(cat, []):
                 t = item.get("title", "")
-                snippet = item.get("text", "")[:45]
-                recent_history.append(f"[{d} / {cat}] {t} ({snippet}...)")
+                recent_history.append(f"[{d} / {cat}] {t}")
                 for w in t.replace(",", " ").replace(".", " ").split():
                     if len(w) >= 2 and w not in common_words:
                         banned_words.add(w)
 
-    # 2. 최근 3일치 핵심 단어가 2개 이상 겹치면 코드 단계에서 강제 삭제
-    def filter_duplicates(rss_list: list[dict]) -> list[dict]:
-        filtered = []
-        for article in rss_list:
-            title = article.get("title", "")
-            hit = sum(1 for bw in banned_words if bw in title)
-            if hit < 2:
-                filtered.append(article)
-        return filtered if len(filtered) >= 5 else rss_list
-
-    # 3. 정치·집회·전세사기 단어 차단 필터 (사건·사고 전용)
-    incidents_banned = {
-        "청와대", "대통령", "야당", "여당", "국회", "정당", "시국선언", "기자회견", "탄핵", "트럼프", "외신",
-        "전세사기", "보증금 편취", "빌라왕",
+    # 2. 비정치 섹션(경제/사회/사건사고)에서 정치·안보 기사 원천 삭제
+    pol_banned = {
+        "대통령", "청와대", "여당", "야당", "국회", "의원", "정당", "국민의힘", "민주당",
+        "개혁신당", "조국혁신당", "최고위원", "당원권", "공천", "탄핵", "대법원장",
+        "시국선언", "기자회견", "정상회담", "외교", "국방", "모병제", "신년회견",
+        "지지율", "장관", "청문회", "국정", "내각", "인사", "비서실장", "트럼프", "백악관",
     }
 
-    def filter_incidents(rss_list: list[dict]) -> list[dict]:
-        clean = [a for a in rss_list if not any(bw in a.get("title", "") for bw in incidents_banned)]
-        return filter_duplicates(clean if len(clean) >= 5 else rss_list)
+    def filter_duplicates(rss_list: list[dict]) -> list[dict]:
+        return [a for a in rss_list if sum(1 for bw in banned_words if bw in a.get("title", "")) < 2]
 
-    # 4. 요일별 경제 테마 로테이션 (월·수·금·일 = A조 / 화·목·토 = B조)
-    weekday = now_kst.weekday()  # 0=월, 1=화, 2=수, 3=목, 4=금, 5=토, 6=일
+    def filter_non_politics(rss_list: list[dict]) -> list[dict]:
+        # 원본 복구 안전장치 제거: 정치 단어가 있으면 무조건 버림
+        clean = [a for a in rss_list if not any(bw in a.get("title", "") for bw in pol_banned)]
+        deduped = filter_duplicates(clean)
+        return deduped if len(deduped) >= 5 else clean
+
+    # 3. 요일별 경제 테마 로테이션 (월·수·금·일 = A조 / 화·목·토 = B조)
+    weekday = now_kst.weekday()
     if weekday in (0, 2, 4, 6):
         econ_group_name = "A조"
         econ_queries = {
-            "경제_글로벌거시": "미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기",
-            "경제_산업트렌드": "AI 반도체 에너지 모빌리티 조선 바이오 설비투자 공급망",
-            "경제_생활물가세제": "소비자물가 공공요금 유류세 세제 지원금 연말정산",
+            "글로벌거시": "미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기",
+            "산업트렌드": "AI 반도체 에너지 모빌리티 조선 바이오 설비투자 공급망",
+            "생활물가세제": "소비자물가 공공요금 유류세 세제 지원금 연말정산",
         }
-        econ_rule_text = """
-     * 1번 기사 [글로벌 거시경제 & 통상]: 금리·환율·관세·유가·무역 등 글로벌 거시 흐름
-     * 2번 기사 [산업 트렌드]: AI·반도체·에너지·모빌리티·바이오 등 산업 전반의 투자·수급 동향 (단, 개별 기업 단독 홍보·신제품·인사 제외)
-     * 3번 기사 [생활물가 & 세금·지원금]: 물가·공공요금·유류세·세제 변화·정부 민생 지원금
-"""
+        econ_rule = "1번 글로벌 거시·통상 / 2번 산업 트렌드(개별 기업 단독 소식 제외) / 3번 생활물가·세금·지원금"
     else:
         econ_group_name = "B조"
         econ_queries = {
-            "경제_금융자본": "국채 금리 채권 외환 원자재 금값 비트코인 자본 유출입",
-            "경제_부동산주거": "아파트 청약 분양 전월세 주담대 스트레스DSR 공급 대책",
-            "경제_소비고용": "내수 소비 유통 소매판매 고용지표 실업률 최저임금 노동",
+            "금융자본": "국채 금리 채권 외환 원자재 금값 비트코인 자본 유출입",
+            "부동산주거": "아파트 청약 분양 전월세 주담대 스트레스DSR 공급 대책",
+            "소비고용": "내수 소비 유통 소매판매 고용지표 실업률 최저임금 노동",
         }
-        econ_rule_text = """
-     * 1번 기사 [금융시장 & 자본 흐름]: 채권·국채금리·외환·원자재·가상자산 등 자본시장 흐름
-     * 2번 기사 [부동산 & 주거·청약]: 주요 청약·분양 일정, 전월세, 주담대·대출 규제, 공급 정책
-     * 3번 기사 [소비·유통·고용 트렌드]: 내수 소비·유통·고용 지표·최저임금·노동 시장 변화
-"""
+        econ_rule = "1번 금융시장·자본 흐름 / 2번 부동산·청약·대출 / 3번 소비·유통·고용 트렌드"
 
+    # 4. 섹션별 RSS 분리 수집
+    print("날씨·시장 지수·뉴스 RSS 수집 중...")
     weather_raw = fetch_seoul_weather()
     market_raw = fetch_market_indices()
-    news_raw = {
-        "정치_외교": filter_duplicates(fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=35)),
-        "사회_현안제도": filter_duplicates(fetch_google_news_rss("교육 복지 의료 환경 교통 디지털 AI 인구 제도 개편", limit=35)),
-        "사건사고_재난": filter_incidents(fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=35)),
-        "사건사고_수사판결": filter_incidents(fetch_google_news_rss("구속 송치 징역 선고 대법원 검찰 경찰 해킹 보이스피싱 마약", limit=35)),
-    }
-    for k, q in econ_queries.items():
-        news_raw[k] = filter_duplicates(fetch_google_news_rss(q, limit=35))
 
-    total_articles = sum(len(v) for v in news_raw.values())
-    print(f"경제 테마 그룹: {econ_group_name} / 수집된 총 뉴스 헤드라인 수(필터 후): {total_articles}")
-    if total_articles < 10:
-        raise RuntimeError(f"Google 뉴스 RSS 수집량이 비정상적으로 적습니다 ({total_articles}건). 가짜 뉴스 생성을 막기 위해 중단합니다.")
+    politics_rss = filter_duplicates(fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=50))
+    if len(politics_rss) < 5:
+        politics_rss = fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=50)
+
+    economy_rss = {}
+    for k, q in econ_queries.items():
+        economy_rss[k] = filter_non_politics(fetch_google_news_rss(q, limit=50))
+
+    society_rss = filter_non_politics(
+        fetch_google_news_rss("교육 복지 노동 환경 인구 교통 디지털 의료 제도 대학 병원", limit=50)
+    )
+    incidents_rss = filter_non_politics(
+        fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=40)
+        + fetch_google_news_rss("구속 송치 징역 선고 전세사기 해킹 경찰 소방", limit=40)
+    )
+
+    print(
+        f"수집 건수 -> 정치:{len(politics_rss)} / "
+        f"경제:{sum(len(v) for v in economy_rss.values())} / "
+        f"사회:{len(society_rss)} / 사건사고:{len(incidents_rss)}"
+    )
+    if sum(len(v) for v in economy_rss.values()) + len(society_rss) + len(incidents_rss) < 10:
+        raise RuntimeError("비정치 RSS 수집량이 비정상적으로 적습니다. 가짜 뉴스 생성을 막기 위해 중단합니다.")
 
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(timeout=60000),
     )
+    models_to_try = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    history_text = chr(10).join(recent_history) if recent_history else "없음"
 
-    prompt = f"""
-기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST) / 오늘 경제 테마: {econ_group_name}
-
-아래 제공된 서울 기상 데이터, 주요 시장 지표, 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
-
-[엄격한 작성 규칙]
-1. 구성:
-   - weather: 서울 오늘 날씨 요약 (line1, line2)
-   - market: 제공된 [주요 시장 지수·환율 데이터]를 바탕으로 반드시 [원/달러, 코스피, 코스닥, 나스닥] 순서의 4개 지표 카드 작성
-     * 원/달러 value는 '1,326.58원', change는 '+3.26원 (+0.25%)' 형식
-     * 코스피·코스닥·나스닥 value는 천단위 콤마 포함 소수점 둘째자리, change는 '+0.19%' 또는 '-1.18%' 형식
-   - politics: 정치 & 외교 핵심 이슈 2건
-   - economy: 경제 핵심 이슈 3건
-   - society: 사회 현안·제도·생활 변화 2건
-   - incidents: 사건·사고·범죄·판결 2건
-1-1. 수치·팩트 환각 절대 금지 (최우선 준수):
-   - 본문(text)과 제목(title)에 쓰는 모든 수치(가격, 유가, 금리, 환율, 수출액, 피해 규모 등)와 상승/하락 방향은 반드시 아래 [주요 시장 지수·환율 데이터] 또는 [최근 24시간 언론사별 헤드라인 데이터] 원문에 실제로 적힌 값만 사용할 것.
-   - 제공된 데이터에 없는 숫자를 과거 기억이나 추측으로 절대 지어내지 말고, 수치가 없으면 사실관계만 담백하게 적을 것.
-2. 최근 3일간 인물·사안 중복 절대 금지 (최우선 준수):
-   - 아래 [최근 3일간 이미 다룬 기사 목록]과 동일한 사안, 같은 인물·지역·키워드는 제목을 바꿔서라도 절대 다시 뽑지 말 것.
-   - 반드시 제공된 [최근 24시간 언론사별 헤드라인 데이터] 안에 실제로 존재하는 새로운 기사만 선별할 것.
-3. 경제(economy) 3건 구성 규칙 (오늘 테마: {econ_group_name}):
-   - 개별 특정 기업(삼성전자, 현대차 등)의 단독 실적·신제품·인사 소식은 제외할 것.
-   - "수출입 동향 변화", "공급망 재편", "생활물가 변동 추이" 같은 포괄적·추상적 총론 요약은 금지하며, 반드시 원문에 나온 구체적 사건·발표·수치 1개만 특정해 작성할 것.
-   - 아래 3개 축에서 반드시 1건씩 선별할 것:{econ_rule_text}
-4. 사회(society) 2건 선별 기준 및 출처 제한:
-   - 반드시 제공된 데이터 중 '사회_현안제도' 목록 안에 있는 기사에서만 선별할 것.
-   - 교육·복지·의료·환경·대중교통·디지털/AI·인구 등 정치 공방과 무관한 사회 현안 및 제도 변화 2건을 선별할 것.
-   - 정당·대통령·국회·탄핵·시국선언·기자회견·집회, 사건·사고, 연예인 가십은 제외할 것.
-5. 사건·사고(incidents) 2건 선별 기준 및 출처 제한 (매우 중요):
-   - 반드시 제공된 데이터 중 '사건사고_재난'과 '사건사고_수사판결' 목록 안에 있는 기사에서만 선별할 것. ('정치_외교' 등 다른 목록의 기사 절대 사용 금지)
-   - 대형 화재·교통사고·붕괴·폭발·중대산업재해, 강력범죄·해킹·보이스피싱·마약 수사 및 법원 판결 등 실제 사건 2건을 선별할 것.
-   - '도심', '수도권', '지방', '한 아파트' 같은 모호한 표현 대신 반드시 기사 원문에 나온 실제 행정구역명(시·구·동·도로명)이나 관할 법원·수사기관 명칭을 명시할 것.
-   - 전세사기·보증금 편취, 정당·대통령·국회·탄핵·시국선언·기자회견·집회, 해외 정치인 가십, 정부 부처의 단순 안전 점검 홍보·예방 캠페인은 절대 넣지 말 것.
-6. 날씨(weather) 작성 규칙:
-   - line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식
-   - line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식
-   - 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
-7. 뉴스(politics/economy/society/incidents) 문체 규칙 (최우선 강제):
-   - 각 뉴스 항목의 text는 전체 120~180자 내외의 3문장으로 배경과 원인을 충실히 설명할 것.
-   - 제목(title)에 쓴 내용을 본문 첫 문장에서 그대로 반복하지 말 것.
-   - [출처 멘트 절대 금지] "시사저널 보도에 따르면", "한국일보 보도에 따르면", "자유일보 보도에 따르면", "OO 보도에 따르면" 등 언론사명과 인용 멘트를 절대 쓰지 말 것.
-   - [순수 명사구 종결 필수] 본문(text)의 첫 번째, 두 번째, 세 번째 문장 모두 마침표(.) 바로 앞 글자가 절대 '다', '요', '함', '임', '됨', '짐', '림'으로 끝나지 않게 작성할 것.
-     * 나쁜 예: "당원권 2년 정지가 최종 확정됐다. 최고위원직을 상실했다. 징계 후폭풍이 이어질 전망이다."
-     * 좋은 예: "당원권 2년 정지 처분 최종 확정. 최고위원직 상실과 여당 공천 제한 결과. 당내 정치 지형 변화와 추가 징계 후폭풍 우려."
-   - "조사 착수", "수사 확대", "합동 감식 진행", "귀추가 주목됨", "대립이 지속될 전망임" 같은 상투어 금지.
-   - URL 링크, 줄바꿈(\\n) 금지.
-
-
-[최근 3일간 이미 다룬 기사 목록 (동일 주제·키워드 절대 회피)]
-{chr(10).join(recent_history) if recent_history else "없음"}
-
-[서울 기상청/Open-Meteo 데이터]
-{weather_raw}
-
-[주요 시장 지수·환율 데이터]
-{market_raw}
-
-[최근 24시간 언론사별 헤드라인 데이터]
-{json.dumps(news_raw, ensure_ascii=False)}
+    common_style_rule = f"""
+[공통 작성 규칙]
+- 기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST)
+- 수치·팩트 환각 금지: 제공된 헤드라인 원문에 실제로 적힌 수치·사실만 사용.
+- 최근 3일 중복 회피 대상 (동일 인물·사안 금지):
+{history_text}
+- 문체: 각 기사 text는 3개의 짧은 단문. 제목(title) 내용을 첫 문장에서 그대로 반복 금지.
+  문장 끝과 내부에서 동사·형용사 활용형을 최소화하고 압축된 명사구(체언 종결)로 작성.
+  "조사 착수", "수사 확대", "합동 감식 진행", "귀추가 주목됨", "대립이 지속될 전망임" 같은 상투어 및 URL·출처 표기 금지.
 """
 
-    models_to_try = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
-    parsed = None
-    last_err = None
+    # Step A: 날씨 + 시장 지표
+    print("[1/5] 날씨 및 시장 지표 생성 중...")
+    wm_prompt = f"""
+아래 기상 데이터와 시장 지표 데이터를 JSON으로 변환하라.
+- weather.line1: '서울  날씨요약 (오전 날씨 / 오후 날씨)' 형식
+- weather.line2: '최저 O° / 최고 O° (체감 O°~O°)' 형식
+- 기상 코드(WMO): 0=맑음, 1~3=구름 많음, 45~48=안개, 51~67=비, 71~77=눈, 80~82=소나기, 85~86=눈보라, 95~99=천둥·비.
+- market: 반드시 [원/달러, 코스피, 코스닥, 나스닥] 순서 4개 카드.
+  원/달러 value는 '1,326.58원', change는 '+3.26원 (+0.25%)' 형식.
+  나머지 value는 천단위 콤마 포함 소수점 둘째자리, change는 '+0.19%' 또는 '-1.18%' 형식.
 
-    for model_name in models_to_try:
-        try:
-            print(f"모델 시도 중: {model_name}")
-            for try_idx in range(2):
-                extra_msg = ""
-                if try_idx == 1:
-                    extra_msg = "\n\n[재요청 경고] 직전 응답에 '~다.', '~요.', '~함.', '~임.'으로 끝난 문장이 포함됨. 모든 문장의 마침표 앞을 반드시 순수 명사(예: 확정, 기록, 전망, 우려, 발표)로 바꿀 것."
+[기상 데이터]
+{weather_raw}
 
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt + extra_msg,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=DailyNewsData,
-                        temperature=0.2,
-                    ),
-                )
-                candidate = json.loads(response.text)
+[시장 데이터]
+{market_raw}
+"""
+    wm_data = call_gemini_with_fallback(client, wm_prompt, WeatherMarketData, models_to_try)
 
-                # 출처 인용 멘트 강제 제거
-                for cat in ["politics", "economy", "society", "incidents"]:
-                    for item in candidate.get(cat, []):
-                        item["text"] = clean_article_text(item.get("text", ""))
+    # Step B: 정치 & 외교 (3건) — politics_rss만 전달
+    print("[2/5] 정치 & 외교 생성 중...")
+    pol_prompt = f"""
+아래 [정치 & 외교 헤드라인] 안에서만 핵심 이슈 정확히 3건을 선별해 작성하라.
+{common_style_rule}
 
-                bad_items = has_forbidden_ending(candidate)
-                parsed = candidate
-                if not bad_items:
-                    break
-                print(f"[{model_name}] 금지 어미 감지(재시도): {bad_items}")
-            if parsed is not None:
-                break
-        except Exception as e:
-            print(f"[{model_name}] 실패: {e}")
-            last_err = e
+[정치 & 외교 헤드라인]
+{json.dumps(politics_rss, ensure_ascii=False)}
+"""
+    pol_data = call_gemini_with_fallback(client, pol_prompt, SectionNewsData, models_to_try)
 
-    if parsed is None:
-        raise RuntimeError(f"모든 모델 호출 실패. 마지막 오류: {last_err}")
+    # Step C: 경제 (3건) — economy_rss만 전달
+    print(f"[3/5] 경제({econ_group_name}) 생성 중...")
+    econ_prompt = f"""
+아래 [경제 헤드라인] 안에서만 핵심 이슈 정확히 3건을 선별해 작성하라.
+- 오늘 경제 테마({econ_group_name}): {econ_rule}
+- 개별 기업 단독 실적·신제품·인사 소식, 정치권 공방·국방·모병제·탄핵 기사는 절대 제외.
+{common_style_rule}
 
-    all_data[today_key] = parsed
+[경제 헤드라인]
+{json.dumps(economy_rss, ensure_ascii=False)}
+"""
+    econ_data = call_gemini_with_fallback(client, econ_prompt, SectionNewsData, models_to_try)
+
+    # Step D: 사회 (3건) — society_rss만 전달
+    print("[4/5] 사회 생성 중...")
+    soc_prompt = f"""
+아래 [사회 헤드라인] 안에서만 교육·복지·노동·환경·인구·교통·디지털·의료 등 순수 사회 현안·제도 변화 정확히 3건을 선별해 작성하라.
+- 정치인·정당·청와대·대통령·탄핵 기사와 화재·범죄·수사 기사는 절대 제외.
+{common_style_rule}
+
+[사회 헤드라인]
+{json.dumps(society_rss, ensure_ascii=False)}
+"""
+    soc_data = call_gemini_with_fallback(client, soc_prompt, SectionNewsData, models_to_try)
+
+    # Step E: 사건·사고 (3건) — incidents_rss만 전달
+    print("[5/5] 사건·사고 생성 중...")
+    inc_prompt = f"""
+아래 [사건·사고 헤드라인] 안에서만 실제 발생한 화재·교통사고·붕괴·폭발·산재·단수·정전 또는 범죄 구속·송치·주요 법원 판결·해킹 등 실제 사건 정확히 3건을 선별해 작성하라.
+- 반드시 원문에 나온 실제 행정구역명(시·구·동) 또는 관할 법원·경찰청·소방서 명칭을 명시할 것.
+- 정치·정당 징계·인사 교체론·외교·청와대·집회·단순 안전점검 홍보는 절대 제외.
+{common_style_rule}
+
+[사건·사고 헤드라인]
+{json.dumps(incidents_rss, ensure_ascii=False)}
+"""
+    inc_data = call_gemini_with_fallback(client, inc_prompt, SectionNewsData, models_to_try)
+
+    # 최종 결합 및 저장
+    all_data[today_key] = {
+        "weather": wm_data["weather"],
+        "market": wm_data["market"],
+        "politics": pol_data["items"],
+        "economy": econ_data["items"],
+        "society": soc_data["items"],
+        "incidents": inc_data["items"],
+    }
     sorted_data = dict(sorted(all_data.items()))
 
     with open(data_path, "w", encoding="utf-8") as f:
         json.dump(sorted_data, f, ensure_ascii=False, indent=2)
 
-    print(f"[{today_key}] data.json 업데이트 완료 ({econ_group_name})")
+    print(f"[{today_key}] data.json 업데이트 완료 ({econ_group_name}, 4섹션×3건 분리 생성)")
 
 
 if __name__ == "__main__":
