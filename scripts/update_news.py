@@ -28,7 +28,7 @@ class MarketQuote(BaseModel):
 
 class NewsItem(BaseModel):
     title: str = Field(description="핵심 이슈 헤드라인 (25자 이내, 순수 명사구, 사건·사고는 반드시 실제 시·구·동 또는 도로명 포함)")
-        text: str = Field(
+    text: str = Field(
         description=(
             "제목(title)을 첫 문장에서 그대로 반복하지 말고, 전체 120~180자 내외의 충실한 3문장으로 작성. "
             "① 사건·이슈가 발생한 구체적 배경·원인·일시·대상·기관명, "
