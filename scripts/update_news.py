@@ -1,4 +1,5 @@
 import os
+import time
 import json
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -48,11 +49,7 @@ class DailyNewsData(BaseModel):
         max_length=4,
     )
     politics: list[NewsItem] = Field(description="정치 & 외교 핵심 뉴스 정확히 2건", min_length=2, max_length=2)
-    economy: list[NewsItem] = Field(
-        description="경제 핵심 뉴스 정확히 3건 (1: 글로벌 거시경제, 2: 산업 트렌드, 3: 생활물가·가계경제)",
-        min_length=3,
-        max_length=3,
-    )
+    economy: list[NewsItem] = Field(description="오늘의 지정된 3가지 테마별 경제 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
     society: list[NewsItem] = Field(description="사회 & 사건사고 핵심 뉴스 정확히 3건", min_length=3, max_length=3)
 
 
@@ -117,15 +114,21 @@ def fetch_google_news_rss(query: str, limit: int = 35) -> list[dict]:
     encoded = urllib.parse.quote(f"{query} when:1d")
     url = f"https://news.google.com/rss/search?q={encoded}&hl=ko&gl=KR&ceid=KR:ko"
     items = []
-    res = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-    res.raise_for_status()
-    root = ET.fromstring(res.text)
-    for item in root.findall("./channel/item")[:limit]:
-        title = item.findtext("title") or ""
-        pub_date = item.findtext("pubDate") or ""
-        source = item.findtext("source") or ""
-        if title:
-            items.append({"title": title, "source": source, "pubDate": pub_date})
+    for attempt in range(3):
+        try:
+            res = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+            res.raise_for_status()
+            root = ET.fromstring(res.text)
+            for item in root.findall("./channel/item")[:limit]:
+                title = item.findtext("title") or ""
+                pub_date = item.findtext("pubDate") or ""
+                source = item.findtext("source") or ""
+                if title:
+                    items.append({"title": title, "source": source, "pubDate": pub_date})
+            break
+        except Exception as e:
+            print(f"[RSS {attempt+1}/3 실패] {query}: {e}")
+            time.sleep(2)
     return items
 
 
@@ -176,19 +179,45 @@ def main():
                 filtered.append(article)
         return filtered if len(filtered) >= 5 else rss_list
 
+    # 3. 요일별 경제 테마 로테이션 (월·수·금·일 = A조 / 화·목·토 = B조)
+    weekday = now_kst.weekday()  # 0=월, 1=화, 2=수, 3=목, 4=금, 5=토, 6=일
+    if weekday in (0, 2, 4, 6):
+        econ_group_name = "A조"
+        econ_queries = {
+            "경제_글로벌거시": "미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기",
+            "경제_산업트렌드": "AI 반도체 에너지 모빌리티 조선 바이오 설비투자 공급망",
+            "경제_생활물가세제": "소비자물가 공공요금 유류세 세제 지원금 연말정산",
+        }
+        econ_rule_text = """
+     * 1번 기사 [글로벌 거시경제 & 통상]: 금리·환율·관세·유가·무역 등 글로벌 거시 흐름
+     * 2번 기사 [산업 트렌드]: AI·반도체·에너지·모빌리티·바이오 등 산업 전반의 투자·수급 동향 (단, 개별 기업 단독 홍보·신제품·인사 제외)
+     * 3번 기사 [생활물가 & 세금·지원금]: 물가·공공요금·유류세·세제 변화·정부 민생 지원금
+"""
+    else:
+        econ_group_name = "B조"
+        econ_queries = {
+            "경제_금융자본": "국채 금리 채권 외환 원자재 금값 비트코인 자본 유출입",
+            "경제_부동산주거": "아파트 청약 분양 전월세 주담대 스트레스DSR 공급 대책",
+            "경제_소비고용": "내수 소비 유통 소매판매 고용지표 실업률 최저임금 노동",
+        }
+        econ_rule_text = """
+     * 1번 기사 [금융시장 & 자본 흐름]: 채권·국채금리·외환·원자재·가상자산 등 자본시장 흐름
+     * 2번 기사 [부동산 & 주거·청약]: 주요 청약·분양 일정, 전월세, 주담대·대출 규제, 공급 정책
+     * 3번 기사 [소비·유통·고용 트렌드]: 내수 소비·유통·고용 지표·최저임금·노동 시장 변화
+"""
+
     weather_raw = fetch_seoul_weather()
     market_raw = fetch_market_indices()
     news_raw = {
         "정치_외교": filter_duplicates(fetch_google_news_rss("한국 정치 대통령 국회 외교", limit=35)),
-        "경제_글로벌거시": filter_duplicates(fetch_google_news_rss("미국 연준 기준금리 환율 관세 무역수지 국제유가 글로벌 경기", limit=35)),
-        "경제_산업트렌드": filter_duplicates(fetch_google_news_rss("반도체 AI 배터리 조선 바이오 수출 설비투자 산업통상자원부 공급망", limit=35)),
-        "경제_생활가계": filter_duplicates(fetch_google_news_rss("소비자물가 공공요금 아파트 청약 전월세 예금금리 세제 지원금", limit=35)),
         "사회_중대사고재난": filter_duplicates(fetch_google_news_rss("화재 사망 추돌 붕괴 폭발 산재 단수 정전 대응1단계", limit=35)),
         "사회_주요수사판결": filter_duplicates(fetch_google_news_rss("구속 송치 징역 선고 대법원 검찰 경찰 전세사기 해킹", limit=35)),
     }
+    for k, q in econ_queries.items():
+        news_raw[k] = filter_duplicates(fetch_google_news_rss(q, limit=35))
 
     total_articles = sum(len(v) for v in news_raw.values())
-    print(f"수집된 총 뉴스 헤드라인 수(필터 후): {total_articles}")
+    print(f"경제 테마 그룹: {econ_group_name} / 수집된 총 뉴스 헤드라인 수(필터 후): {total_articles}")
     if total_articles < 10:
         raise RuntimeError(f"Google 뉴스 RSS 수집량이 비정상적으로 적습니다 ({total_articles}건). 가짜 뉴스 생성을 막기 위해 중단합니다.")
 
@@ -198,7 +227,7 @@ def main():
     )
 
     prompt = f"""
-기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST)
+기준 시각: {now_kst.strftime("%Y-%m-%d %H:%M")} (KST) / 오늘 경제 테마: {econ_group_name}
 
 아래 제공된 서울 기상 데이터, 주요 시장 지표, 지난 24시간 한국 주요 언론사 뉴스 목록을 종합하여 오늘의 데일리 뉴스 JSON을 작성하라.
 
@@ -217,12 +246,10 @@ def main():
 2. 최근 3일간 인물·사안 중복 절대 금지 (최우선 준수):
    - 아래 [최근 3일간 이미 다룬 기사 목록]과 동일한 사안, 같은 인물·지역·키워드는 제목을 바꿔서라도 절대 다시 뽑지 말 것.
    - 반드시 제공된 [최근 24시간 언론사별 헤드라인 데이터] 안에 실제로 존재하는 새로운 기사만 선별할 것.
-3. 경제(economy) 3건 구성 규칙:
+3. 경제(economy) 3건 구성 규칙 (오늘 테마: {econ_group_name}):
    - 개별 특정 기업(삼성전자, 현대차 등)의 단독 실적·신제품·인사 소식은 제외할 것.
-   - 아래 3개 축에서 반드시 1건씩 선별할 것:
-     * 1번 기사 [글로벌 거시경제 & 통상]
-     * 2번 기사 [산업 트렌드 & 수출·투자]
-     * 3번 기사 [생활물가 & 부동산·가계경제]
+   - "수출입 동향 변화", "공급망 재편", "생활물가 변동 추이" 같은 포괄적·추상적 총론 요약은 금지하며, 반드시 원문에 나온 구체적 사건·발표·수치 1개만 특정해 작성할 것.
+   - 아래 3개 축에서 반드시 1건씩 선별할 것:{econ_rule_text}
 4. 사회 & 사건사고(society) 3건 선별 기준 및 구체적 지역명 규칙:
    - 대형 화재·교통사고·붕괴·폭발·중대산업재해, 다수 피해자 사기·중대 강력범죄 구속·송치·주요 법원 판결, 대규모 개인정보 유출·해킹 등 실제 사건 3건을 선별할 것.
    - 반드시 기사 원문에 나온 실제 행정구역명이나 관할 법원·수사기관 명칭을 명시할 것.
@@ -285,7 +312,7 @@ def main():
     with open(data_path, "w", encoding="utf-8") as f:
         json.dump(sorted_data, f, ensure_ascii=False, indent=2)
 
-    print(f"[{today_key}] data.json 업데이트 완료")
+    print(f"[{today_key}] data.json 업데이트 완료 ({econ_group_name})")
 
 
 if __name__ == "__main__":
